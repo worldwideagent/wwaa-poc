@@ -2,6 +2,8 @@
 
 import copy
 import json
+import subprocess
+import sys
 from collections import Counter
 from pathlib import Path
 from types import SimpleNamespace
@@ -179,3 +181,18 @@ def test_evidence_only_sent_to_offline_verifier_on_stdin(monkeypatch):
 
     monkeypatch.setattr(act1_audit.subprocess, "run", docker)
     assert act1_audit.verify({"example-evidence": 1}) == 1
+
+
+@pytest.mark.parametrize("audit", ["act1_audit", "story_audit"])
+def test_history_under_other_hold_rules_is_named_and_not_called_tampering(audit):
+    ledger = {"alpha_q": "1"}
+    keys = ("accounts", "demo_flags", "demo_only", "initial_acceptances", "initial_bond_terms",
+            "initial_ledger_ops", "peers", "runtimes", "validators")
+    genesis = {**dict.fromkeys(keys), "demo_only": True, "ledger": ledger, "protocol_id": "wwaa-poc",
+               "schema": "wwaa-poc/genesis/1", "version": 1}
+    evidence = json.dumps({"ledger-sequencer": {"genesis": dumps(genesis).decode()}})
+    run = subprocess.run([sys.executable, "-m", f"tests.protocol.{audit}.verify"], input=evidence,
+                         capture_output=True, text=True)
+    assert run.returncode == 1
+    assert "audit failed – genesis.ledger.hold_rules_version is missing" in run.stderr
+    assert "start a new stack with fresh volumes" in run.stderr and "invalid or missing evidence" not in run.stderr

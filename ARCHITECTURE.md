@@ -1,12 +1,20 @@
 # Architecture
 
-Current page references use the [WWAA v5.6 edition](docs/design/MIGRATION-5.6.md). The Compose deployment applies the separation described by CLI-001 and CLI-003 on p.381. Its control flow and container arrangement are local choices.
+Page references use the folios of the [current v5.6.2 edition](docs/design/MIGRATION-5.6.md). The Compose deployment applies the separation described by CLI-001 and CLI-003 on p.381. Its control flow and container arrangement are local choices.
 
 ## WWAA v5.6 checkout
 
-[Booking recovery](docs/design/CHECKOUT-5.6.md) adds a separate, opt-in loopback adapter. The host UI calls `sdk/wwaa_app_sdk/closure.py`. The service in `protocol/wwaa_services/agent_node/close_service.py` checks its fixture grant and delegates to `protocol/wwaa_services/agent_node/commerce_close.py`. The latter serializes the choice, reservation, order, inventory and accounting in SQLite. This service uses its own test database and a separate writer witness. The existing Local Agent API v1 snapshot stays unchanged.
+[Booking recovery](docs/design/CHECKOUT-5.6.md) adds a separate, opt-in loopback adapter. The host UI calls `sdk/wwaa_app_sdk/closure.py`. The service in `protocol/wwaa_services/agent_node/close_service.py` checks its fixture grant and delegates to `protocol/wwaa_services/agent_node/commerce_close.py`. The latter serializes the choice, reservation, order, inventory and accounting in SQLite. This service uses its own test database and a separate writer witness. The Local Agent API v1 does not contain these routes.
 
-The existing node also suppresses implicit re-dispatch for `QUOTE_ACCEPT` and `PAY_HOLD` reconciliation. Other message types retain their earlier delivery behavior.
+The existing node treats status and execution as separate requests for every action. Reconciliation asks the ledger or the peer what happened and sends nothing. An operation without a clear answer stays `UNKNOWN` and keeps its reservation. A second delivery needs its own request, `POST /agent/v1/operations/{operation_id}/redeliver`, with the original intent digest and `confirm_execute: true`. The node then looks up the outcome again, checks that the authority still holds and sends the stored signed bytes once.
+
+## What an application sees
+
+The SDK separates three results of a write. A typed error means the node answered and refused. `NodeUnreachable` means nothing was sent. `OutcomeUnknown` means the request may have arrived and the answer is missing or unusable. The application then checks the original operation. It does not send a new proposal. A repeat of the same request uses the same idempotency key.
+
+An event cursor moves only after the application has handled the event. `EventPoller.handle_page` offers a failing event again and sets it aside after ten attempts, with a log entry, so later events still arrive. While the node is busy or out of reach, the event also gets at least two minutes, so a restart of the node costs no event. `AgentClient.read_events` reads the whole feed in pages and reports whether it reached the end.
+
+Requests are closed and responses are open. The node refuses a request member that it does not define. The SDK ignores a response member that it does not know, passes on an unknown event kind and refuses a response that names a critical extension. An unknown decision, stage or action stops the call. The generated `SPECIFICATION_EDITION` names the edition behind the citations in the API models.
 
 The checkout trust boundary ends at one local writer. It signs order, inventory and payment records with the same disposable Ed25519 key. A second SQLite file detects a stale main journal while the writer witness remains current. The checkout has no path to the Compose validator set, balances, Nomad importer or public SDK broker.
 
@@ -110,7 +118,7 @@ The ledger records Maya's signed grant, licence and royalty policy. Alex's offer
 
 The fixture asset is `knc:fixture:wwaa-poc`, exponent six, with no redemption or external value. Amounts and indices are base-10 integer strings on wire formats; the pure functions and ledger handlers use Python integers and never floats. Hourly epochs use `ALPHA_Q = 18446658111251684873`, `I(0) = 2**64`, and `I(e+1) = (I(e) * ALPHA_Q) >> 64`. Accounts store booked amount and reference epoch, and explicit balanced sweep legs credit an exempt commons account (POC-DEC-20, POC-DEC-32).
 
-Spendable balances, holds, bonds, and liens decay under the brief's extension. A carry buffer prefunds a hold so its live value covers principal through its time limit. Reads and routine sweeps do not mutate a hold; only payout or terminal operations touch it. Before a refundable hold's time limit, only the payee may release it by a gated `HOLD_RELEASE`; at the pinned limit, the terms' default executes (ruling 23). A frozen dispute slice is settled around rather than re-tranched. The original departure is recorded in POC-DEC-07. The revised SYS-009 (p.173) protects face amounts while subjecting private backing to the adopted index. The fixture uses hourly booked balances and lacks the full share, restitution and recovery rules of Chapter 39.
+Spendable balances, holds, bonds, and liens decay under the brief's extension. A carry buffer prefunds a hold so its live value covers principal through its time limit and the claim window of its terms (ruling 20). Reads and routine sweeps do not mutate a hold; only payout or terminal operations touch it. Before a refundable hold's time limit, only the payee may release it by a gated `HOLD_RELEASE`; at the pinned limit, the terms' default executes (ruling 23). A frozen dispute slice is settled around rather than re-tranched. The original departure is recorded in POC-DEC-07. The revised SYS-009 (p.173) protects face amounts while subjecting private backing to the adopted index. The fixture uses hourly booked balances and lacks the full share, restitution and recovery rules of Chapter 39.
 
 The accepted tariff sets a 70/28/2 split for the 10 KNC fee. Largest-remainder allocation divides the upstream 28% pool again in a 60/40 ratio. The commons reserve gets `max(0, commons share - hold decay)`. A single settlement transaction pays Alex, Maya, the upstream accounts and the commons. The publisher reads the committed allocation using the use receipt digest. Registrations and the consultation occupy earlier blocks (POC-DEC-08, POC-DEC-09).
 

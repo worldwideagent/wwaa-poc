@@ -398,9 +398,11 @@ pre {
 .state-chip[data-state="DENY"],
 .state-chip[data-state="DENIED"],
 .state-chip[data-state="EXPIRED"],
+.state-chip[data-state="COVERAGE_BREACH"],
 .stage-chip[data-state="DENY"],
 .stage-chip[data-state="DENIED"],
-.stage-chip[data-state="EXPIRED"] {
+.stage-chip[data-state="EXPIRED"],
+.stage-chip[data-state="COVERAGE_BREACH"] {
   color: #8f1d1d;
   background: #fdeceb;
   border-style: double;

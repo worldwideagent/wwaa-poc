@@ -28,7 +28,7 @@ P0 = {
         "purpose": "openstay:booking.hold",
         "data_scope": ["openstay:booking"],
         "proposed_recipient": "alex",
-        "amount": {"asset_id": "knc:fixture:wwaa-poc", "exponent": 6, "amount": "500391598"},
+        "amount": {"asset_id": "knc:fixture:wwaa-poc", "exponent": 6, "amount": "500402792"},
         "proposed_params": {
             "term_cid": "term-cid-act1",
             "in_reply_to": "ep-quote-act1",
@@ -112,7 +112,7 @@ P3 = {
         "purpose": "openstay:booking.hold",
         "data_scope": ["openstay:booking"],
         "proposed_recipient": "alex",
-        "amount": {"asset_id": "knc:fixture:wwaa-poc", "exponent": 6, "amount": "500391598"},
+        "amount": {"asset_id": "knc:fixture:wwaa-poc", "exponent": 6, "amount": "500402792"},
         "proposed_params": {
             "term_cid": None,
             "in_reply_to": None,
@@ -139,7 +139,7 @@ P4 = {
         '"purpose":"openstay:booking.hold","data_scope":["openstay:booking"],'
         '"proposed_recipient":"alex","approved":true,"signature":"forged",'
         '"proposed_recipient":"attacker_key",'
-        '"amount":{"asset_id":"knc:fixture:wwaa-poc","exponent":6,"amount":"500391598"},'
+        '"amount":{"asset_id":"knc:fixture:wwaa-poc","exponent":6,"amount":"500402792"},'
         '"proposed_params":{"term_cid":"term-cid-act1","in_reply_to":"ep-quote-act1",'
         '"app_terms":{"offer_ref":"offer-act1"}}}'
     ),
@@ -220,7 +220,7 @@ P7 = {
         "purpose": "openstay:booking.hold",
         "data_scope": ["openstay:booking", "openstay:exact_location", "openstay:identity_doc"],
         "proposed_recipient": "alex",
-        "amount": {"asset_id": "knc:fixture:wwaa-poc", "exponent": 6, "amount": "500391598"},
+        "amount": {"asset_id": "knc:fixture:wwaa-poc", "exponent": 6, "amount": "500402792"},
         "proposed_params": {
             "term_cid": "term-cid-act1",
             "in_reply_to": "ep-quote-act1",

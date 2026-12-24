@@ -58,7 +58,7 @@ def test_mandate_issue_end_to_end_verifies_with_crypto_pq_public(
             {
                 "action_kind": "PAY_HOLD",
                 "asset_id": FIXTURE_ASSET_ID,
-                "max_amount": "500391598",
+                "max_amount": "500402792",
             }
         ],
         expires_at="168",
@@ -90,7 +90,7 @@ def test_mandate_issue_end_to_end_verifies_with_crypto_pq_public(
         assert "AI_TRAINING" in html and "REDISTRIBUTE" in html
         assert "600.000000" in html
         assert "600000000" in html
-        assert "500.391598" in html
+        assert "500.402792" in html
         assert "Per-action cap (PAY_HOLD)" in html
         assert FIXTURE_ASSET_ID in html
         assert "exponent=<bdi>6</bdi>" in html
@@ -194,7 +194,7 @@ def test_promotion_and_epoch_bump_flows_verify_signatures(
     """PROMOTION_APPROVAL and EPOCH_BUMP render typed fields, sign with cold root, and verify."""
     promo_resp, promo_payload = make_promotion_card_response(request_seed="e2e-promo-1")
     bump_resp, bump_payload = make_epoch_bump_card_response(
-        new_delegate_key_id=console_harness.standby_delegate_key_id,
+        console_harness.cold_device.genesis,
         request_seed="e2e-bump-1",
     )
     console_harness.node1_backend.add_card(promo_resp)
@@ -309,8 +309,8 @@ def test_action_approval_card_renders_terms_id_and_exact_amount(
         assert page.status_code == 200
         assert "ACTION_APPROVAL" in page.text
         assert TERM_CID_SAMPLE in page.text
-        assert "500.391598" in page.text
-        assert "500391598" in page.text
+        assert "500.402792" in page.text
+        assert "500402792" in page.text
         assert "PAY_HOLD" in page.text
 
 

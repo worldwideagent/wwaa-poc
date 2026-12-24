@@ -1,0 +1,24 @@
+{% from "partials/amount.html" import show as amount %}
+{% macro show(holds) -%}
+{% for hold in holds %}
+<div class="nm-alert nm-alert-danger" role="alert">
+  <p><strong>Coverage breach.</strong> This hold closed with less than it owed. Part of it is still unpaid.</p>
+  <dl class="nm-kv">
+    <div class="nm-kv-row">
+      <dt>Hold ID</dt>
+      <dd class="nm-mono">{{ hold.hold_id }}</dd>
+    </div>
+    {% for claim in hold.open_claims %}
+    <div class="nm-kv-row">
+      <dt>Still owed to {{ claim.owed_to }}</dt>
+      <dd>{{ amount(claim.amount_micro) }}</dd>
+    </div>
+    <div class="nm-kv-row">
+      <dt>Of that, secured</dt>
+      <dd>{{ amount(claim.secured_micro) }}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+</div>
+{% endfor %}
+{%- endmacro %}

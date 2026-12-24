@@ -204,7 +204,7 @@ def test_policy_update_cas_and_old_epoch_envelope_refused(
             m=ack_mat.context,
             policy_update=pol_body,
             cold_root_signature=cold_sig,
-            activate_pending_key=False,
+            new_keyset=new_ks,
         )
         assert ack_res.ok, f"maya-signer refused policy update: {ack_res}"
 

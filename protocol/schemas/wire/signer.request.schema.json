@@ -996,6 +996,72 @@
         }
       ]
     },
+    "new_keyset": {
+      "anyOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "account_id": {
+              "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+              "type": "string"
+            },
+            "adjudicator_key_ids": {
+              "items": {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              "maxItems": 256,
+              "minItems": 0,
+              "type": "array"
+            },
+            "cold_root_key_id": {
+              "pattern": "^s512:[0-9a-f]{128}$",
+              "type": "string"
+            },
+            "delegate_key_ids": {
+              "items": {
+                "pattern": "^s512:[0-9a-f]{128}$",
+                "type": "string"
+              },
+              "maxItems": 256,
+              "minItems": 0,
+              "type": "array"
+            },
+            "kem_key_id": {
+              "anyOf": [
+                {
+                  "pattern": "^s512:[0-9a-f]{128}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "policy_epoch": {
+              "pattern": "^(0|[1-9][0-9]{0,19})$",
+              "type": "string"
+            },
+            "schema": {
+              "const": "wwaa-poc/keyset/1"
+            }
+          },
+          "required": [
+            "schema",
+            "account_id",
+            "policy_epoch",
+            "delegate_key_ids",
+            "adjudicator_key_ids",
+            "kem_key_id",
+            "cold_root_key_id"
+          ],
+          "type": "object"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "owner_approval": {
       "anyOf": [
         {

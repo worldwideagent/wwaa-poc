@@ -19,7 +19,7 @@ from wwaa_core.canonical import parse_amount, parse_index
 from wwaa_core.dst import digest_text
 from wwaa_core.errors import Decision, ReasonCode, Stage, SubState
 from wwaa_core.types import SchemaError, record_digest, validate
-from wwaa_core.vouch.holds import carry_buffer, carry_lien
+from wwaa_core.vouch.holds import open_hold
 from wwaa_core.wwap import (
     MemoryNonceStore,
     verify_cosigned,
@@ -35,6 +35,7 @@ from wwaa_services.agent_node.border_contract import (
     BorderOperationStatusResponse,
     ServiceProblemError,
 )
+from wwaa_services.agent_node.runtime import disputes
 from wwaa_services.agent_node.runtime.display import display_amount
 from wwaa_services.agent_node.runtime.status import StatusUnavailableError
 from wwaa_services.ledger_node.contract import (
@@ -440,6 +441,7 @@ class BorderIntake:
             )
             return rev.revision_id, None
 
+        told: dict[str, Any] = {}
         if env_type == "dispute.disposition":
             known = self._engine.store.get_known_hold(payload["hold_id"])
             if (
@@ -449,15 +451,19 @@ class BorderIntake:
                 or payload["claimant_authority_id"] != sender_account_id
                 or payload["respondent_authority_id"] != self._engine.account_id
                 or known["payee_account_id"] != self._engine.account_id
+                or payload.get("fault_authority_id", self._engine.account_id) != self._engine.account_id
             ):
                 raise ServiceProblemError.from_reason(
                     ReasonCode.PRINCIPAL_MISMATCH, "disposition does not name the parties of this hold"
                 )
-            from wwaa_core.canonical import dumps
-
-            self._engine.store.set_meta(
-                "disposition:" + payload["term_cid"], dumps(envelope).decode("utf-8")
-            )
+            kept = disputes.keep(self._engine, envelope, ledger_epoch)
+            if kept is None:
+                raise ServiceProblemError.from_reason(
+                    ReasonCode.BUDGET_EXCEEDED,
+                    "max_fault_cost is not the most that this fault can cost",
+                    operation_id=operation_id,
+                )
+            told = kept
 
         if env_type == "obs.statement":
             term_cid = payload["subject_ref"]
@@ -515,7 +521,7 @@ class BorderIntake:
             operation_id=operation_id,
             episode_id=rev.revision_id,
             verification=verification,
-            payload={"envelope_type": env_type},
+            payload={"envelope_type": env_type, **told},
         )
         return rev.revision_id, None
 
@@ -565,40 +571,42 @@ class BorderIntake:
         (Ruling 15).
         """
         obs_key = f"{term_cid}:{slot}"
-        existing = self._engine.store.get_observation(obs_key)
-        sigs: list[dict[str, Any]] = []
-        settled = False
-        if existing is not None:
-            if existing["statement_digest"] != statement_digest:
-                if existing["settled"]:
-                    return
-                if from_peer:
-                    # Never let a peer's conflicting statement overwrite an existing row (especially one we signed).
-                    return
-                # Local node authoring its own verified statement replaces only an unsigned/unsettled peer draft.
-                existing_accounts = {
-                    s.get("ctx", {}).get("account_id") for s in existing["signatures"]
-                }
-                if self._engine.account_id in existing_accounts:
-                    return
-            else:
-                sigs = list(existing["signatures"])
-                settled = bool(existing["settled"])
+        # Read and save in one transaction: the signature of the other party can arrive at the same moment.
+        with self._engine.store.write_tx():
+            existing = self._engine.store.get_observation(obs_key)
+            sigs: list[dict[str, Any]] = []
+            settled = False
+            if existing is not None:
+                if existing["statement_digest"] != statement_digest:
+                    if existing["settled"]:
+                        return
+                    if from_peer:
+                        # Never let a peer's conflicting statement overwrite an existing row (especially one we signed).
+                        return
+                    # Local node authoring its own verified statement replaces only an unsigned/unsettled peer draft.
+                    existing_accounts = {
+                        s.get("ctx", {}).get("account_id") for s in existing["signatures"]
+                    }
+                    if self._engine.account_id in existing_accounts:
+                        return
+                else:
+                    sigs = list(existing["signatures"])
+                    settled = bool(existing["settled"])
 
-        key_id = signature_block["key_id"]
-        if not any(s.get("key_id") == key_id for s in sigs):
-            sigs.append(signature_block)
+            key_id = signature_block["key_id"]
+            if not any(s.get("key_id") == key_id for s in sigs):
+                sigs.append(signature_block)
 
-        self._engine.store.upsert_observation(
-            obs_key=obs_key,
-            term_cid=term_cid,
-            slot=slot,
-            statement=statement,
-            statement_digest=statement_digest,
-            signatures=sigs,
-            settled=settled,
-            epoch=epoch,
-        )
+            self._engine.store.upsert_observation(
+                obs_key=obs_key,
+                term_cid=term_cid,
+                slot=slot,
+                statement=statement,
+                statement_digest=statement_digest,
+                signatures=sigs,
+                settled=settled,
+                epoch=epoch,
+            )
 
         if not settled and len(sigs) >= 2:
             self._maybe_settle_cosigned_observation(
@@ -791,11 +799,6 @@ class BorderIntake:
         evidence_items = [
             LedgerEvidenceItem(record_type="obs.cosigned", body=cosigned_payload),
         ]
-        existing_op = self._engine.store.get_operation(op_id)
-        if existing_op is not None:
-            # Never regress or overwrite an existing settlement operation row (CONFIRMED, SETTLED, DENIED, UNKNOWN, DISPATCHED).
-            return
-
         op_record: dict[str, Any] = {
             "operation_id": op_id,
             "original_operation_id": op_id,
@@ -819,7 +822,11 @@ class BorderIntake:
             "target_endpoint": self._engine.genesis.ledger_issuer(),
             "recorded_epoch": epoch,
         }
-        self._engine.store.save_operation(op_record)
+        with self._engine.store.write_tx():
+            if self._engine.store.get_operation(op_id) is not None:
+                # Another request already owns or finished this settlement; do not regress or resend it.
+                return
+            self._engine.store.save_operation(op_record)
 
         try:
             ledger_resp = self._engine.ledger.submit_ledger_op(
@@ -1063,26 +1070,29 @@ class BorderIntake:
             principal = line["amount"]
             carry = prev["carry_amount"] if prev else "0"
             locked = prev["locked_amount"] if prev else principal
-            self._engine.store.upsert_known_hold(
-                {
-                    "hold_id": hid,
-                    "term_cid": term_cid,
-                    "payer_account_id": resolved_payer,
-                    "payee_account_id": self._engine.account_id,
-                    "asset_id": terms["asset_id"],
-                    "exponent": int(terms["exponent"]),
-                    "principal_amount": principal,
-                    "carry_amount": carry,
-                    "locked_amount": locked,
-                    "max_hold_epochs": line["max_hold_epochs"],
-                    "release_rule_digest": line["release_rule_digest"],
-                    "opened_epoch": ledger_epoch,
-                    "settled_at_epoch": None,
-                    "state": "OPEN",
-                    "operation_id": None,
-                    "last_event_state": None,
-                }
-            )
+            with self._engine.store.write_tx():
+                if self._engine.store.get_known_hold(hid) is not None:
+                    continue  # another message was faster, and the hold may have closed since
+                self._engine.store.upsert_known_hold(
+                    {
+                        "hold_id": hid,
+                        "term_cid": term_cid,
+                        "payer_account_id": resolved_payer,
+                        "payee_account_id": self._engine.account_id,
+                        "asset_id": terms["asset_id"],
+                        "exponent": int(terms["exponent"]),
+                        "principal_amount": principal,
+                        "carry_amount": carry,
+                        "locked_amount": locked,
+                        "max_hold_epochs": line["max_hold_epochs"],
+                        "release_rule_digest": line["release_rule_digest"],
+                        "opened_epoch": ledger_epoch,
+                        "settled_at_epoch": None,
+                        "state": "OPEN",
+                        "operation_id": None,
+                        "last_event_state": None,
+                    }
+                )
 
     def get_border_operation(self, operation_id: str) -> BorderOperationStatusResponse:
         inbound = self._engine.store.get_inbound_border_op(operation_id)
@@ -1139,6 +1149,21 @@ class BorderIntake:
         )
 
 
+def hold_line_funding(line: Mapping[str, Any], *, opened_epoch: int) -> tuple[int, int]:
+    """Return the carry and the seller's lien that the ledger will take for one hold line.
+
+    Both last through the time limit and the line's claim window. Raises ``ValueError`` when the two
+    together are longer than the ledger funds (``wwaa_core.vouch.holds.MAX_FUNDED_EPOCHS``).
+    """
+    principal = parse_amount(str(line["amount"]))
+    time_limit = parse_index(str(line["max_hold_epochs"]))
+    if principal <= 0 or time_limit <= 0:
+        return 0, 0
+    window = parse_index(str(line.get("claim_window_epochs") or "0"))
+    opened = open_hold(principal, opened_epoch, time_limit, claim_window=window)
+    return opened.hold.carry, opened.seller_lien
+
+
 def compute_terms_previews(
     validated_terms: dict[str, Any],
     *,
@@ -1155,7 +1180,7 @@ def compute_terms_previews(
     for line in holds:
         principal = parse_amount(line["amount"])
         time_limit = parse_index(line["max_hold_epochs"])
-        carry = carry_buffer(principal, opened_epoch, time_limit) if principal > 0 and time_limit > 0 else 0
+        carry, _lien = hold_line_funding(line, opened_epoch=opened_epoch)
         locked = principal + carry
         carry_total += carry
         locked_total += locked
@@ -1188,18 +1213,13 @@ def compute_terms_aggregates(
 ) -> tuple[int, int, int]:
     """Compute ``(carry_buffer_total, seller_lien, refundable_hold_principal)`` from typed terms.
 
-    Uses ``wwaa_core.vouch.holds.carry_lien`` directly and never reads ``app_terms.body``
+    Uses the ledger's own ``wwaa_core.vouch.holds`` arithmetic and never reads ``app_terms.body``
     (boundary rule 6, ruling 17). Hold lines not bound to a settlement observation slot
     are summed as ``refundable_hold_principal``.
     """
     carry_total = sum(parse_amount(str(p["carry_amount"])) for p in hold_previews)
     holds = list(validated_terms.get("holds") or ())
-    seller_lien_total = 0
-    for line in holds:
-        principal = parse_amount(str(line["amount"]))
-        time_limit = parse_index(str(line["max_hold_epochs"]))
-        if principal > 0 and time_limit > 0:
-            seller_lien_total += carry_lien(principal, opened_epoch, time_limit)
+    seller_lien_total = sum(hold_line_funding(line, opened_epoch=opened_epoch)[1] for line in holds)
 
     declared_slots = tuple(validated_terms.get("observation_slots") or ())
     settling_ids: set[str] = set()
@@ -1217,4 +1237,4 @@ def compute_terms_aggregates(
     return carry_total, seller_lien_total, refundable_principal
 
 
-__all__ = ["BorderIntake", "compute_terms_aggregates", "compute_terms_previews"]
+__all__ = ["BorderIntake", "compute_terms_aggregates", "compute_terms_previews", "hold_line_funding"]

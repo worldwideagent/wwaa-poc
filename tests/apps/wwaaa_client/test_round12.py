@@ -472,7 +472,7 @@ def test_checkout_lands_on_the_interim_receipt() -> None:
     assert "counterparty proceeds" in receipt.text
     assert "carry rebate" in receipt.text
     assert "refundable hold still held" in receipt.text
-    assert "100.078320" in receipt.text
+    assert "100.089514" in receipt.text
     assert "Bill of materials" in receipt.text
     assert len(observes) == 1
     params = observes[0]["proposed_params"]
@@ -494,8 +494,8 @@ def test_payee_release_shows_the_returned_hold_and_episodes() -> None:
         receipt = guest.client.get(checkout.headers["location"])
     assert "waiting for the host to co-sign" not in receipt.text
     assert "refundable hold returned" in receipt.text
-    assert 'data-wwaa-amount="100.033558 KNC"' in receipt.text
-    assert ">100.033558 KNC</span>" in receipt.text
+    assert 'data-wwaa-amount="100.044747 KNC"' in receipt.text
+    assert ">100.044747 KNC</span>" in receipt.text
     assert "Episodes" in receipt.text
     assert "counterparty proceeds" in receipt.text
     assert receipt.text.count("counterparty proceeds") == 1

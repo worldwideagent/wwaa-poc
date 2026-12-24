@@ -285,9 +285,9 @@ class InMemoryNomadPort:
                 nights_label="2 nights",
                 stay_price_micro=_fa("stay_price_micro", "400000000", "400.000000 KNC"),
                 damage_hold_micro=_fa("damage_hold_micro", "100000000", "100.000000 KNC"),
-                carry_buffer_micro=_fa("carry_buffer_micro", "391598", "0.391598 KNC"),
-                all_in_total_micro=_fa("all_in_total_micro", "500391598", "500.391598 KNC"),
-                lien_micro=_fa("lien_micro", "391906", "0.391906 KNC"),
+                carry_buffer_micro=_fa("carry_buffer_micro", "402792", "0.402792 KNC"),
+                all_in_total_micro=_fa("all_in_total_micro", "500402792", "500.402792 KNC"),
+                lien_micro=_fa("lien_micro", "403119", "0.403119 KNC"),
                 release_rule_summary="Type 2 OPTIMISTIC: 24 h manual damage-review hold window after checkout.",
                 expires_at="2026-12-18T18:00:00Z",
             ),
@@ -715,15 +715,15 @@ class InMemoryNomadPort:
             self._balances = [
                 BalanceView(
                     kind="spendable",
-                    booked_micro=_fa("booked_micro", "99608402", "99.608402 KNC"),
+                    booked_micro=_fa("booked_micro", "99597208", "99.597208 KNC"),
                     ref_epoch=0,
-                    live_micro=_fa("live_micro", "99608402", "99.608402 KNC"),
+                    live_micro=_fa("live_micro", "99597208", "99.597208 KNC"),
                 ),
                 BalanceView(
                     kind="hold_locked",
-                    booked_micro=_fa("booked_micro", "500391598", "500.391598 KNC"),
+                    booked_micro=_fa("booked_micro", "500402792", "500.402792 KNC"),
                     ref_epoch=0,
-                    live_micro=_fa("live_micro", "500391598", "500.391598 KNC"),
+                    live_micro=_fa("live_micro", "500402792", "500.402792 KNC"),
                 ),
             ]
             self._apply_plain_booking("offer-alex-flat-1")
@@ -987,23 +987,25 @@ class InMemoryNomadPort:
             rebound=False,
             settled_micro=_fa("settled_micro", "0", "0.000000 KNC"),
             active_holds_micro=_fa("active_holds_micro", "500000000", "500.000000 KNC"),
-            carry_buffers_micro=_fa("carry_buffers_micro", "391598", "0.391598 KNC"),
+            carry_buffers_micro=_fa("carry_buffers_micro", "402792", "0.402792 KNC"),
             unknown_reserved_micro=_fa("unknown_reserved_micro", "0", "0.000000 KNC"),
-            remaining_micro=_fa("remaining_micro", "99608402", "99.608402 KNC"),
+            remaining_micro=_fa("remaining_micro", "99597208", "99.597208 KNC"),
             mandate_id="m1-sam-nomad",
         )
+        # One sample hold stands for two lines, 400 and 100 KNC: its carry, locked total and lien are
+        # the sums of the two. A single 500 KNC line would have other figures.
         self._holds = [
             HoldView(
                 hold_id="h1-nomad-direct",
                 term_cid=offer.term_cid,
                 counterparty_id=offer.host_authority_id,
                 principal_micro=_fa("principal_micro", "500000000", "500.000000 KNC"),
-                carry_buffer_micro=_fa("carry_buffer_micro", "391598", "0.391598 KNC"),
-                total_locked_micro=_fa("total_locked_micro", "500391598", "500.391598 KNC"),
-                live_value_micro=_fa("live_value_micro", "500391598", "500.391598 KNC"),
+                carry_buffer_micro=_fa("carry_buffer_micro", "402792", "0.402792 KNC"),
+                total_locked_micro=_fa("total_locked_micro", "500402792", "500.402792 KNC"),
+                live_value_micro=_fa("live_value_micro", "500402792", "500.402792 KNC"),
                 undisputed_micro=_fa("undisputed_micro", "500000000", "500.000000 KNC"),
                 frozen_slice_micro=_fa("frozen_slice_micro", "0", "0.000000 KNC"),
-                lien_micro=_fa("lien_micro", "391906", "0.391906 KNC"),
+                lien_micro=_fa("lien_micro", "403119", "0.403119 KNC"),
                 state="OPEN",
                 max_hold_epochs=168,
             )
@@ -1025,8 +1027,8 @@ class InMemoryNomadPort:
             undisputed_settled=False,
             dispute_open=False,
             principal_micro=_fa("principal_micro", "500000000", "500.000000 KNC"),
-            carry_buffer_micro=_fa("carry_buffer_micro", "391598", "0.391598 KNC"),
-            total_locked_micro=_fa("total_locked_micro", "500391598", "500.391598 KNC"),
+            carry_buffer_micro=_fa("carry_buffer_micro", "402792", "0.402792 KNC"),
+            total_locked_micro=_fa("total_locked_micro", "500402792", "500.402792 KNC"),
             undisputed_micro=_fa("undisputed_micro", "400000000", "400.000000 KNC"),
             frozen_slice_micro=_fa("frozen_slice_micro", "0", "0.000000 KNC"),
             sealed_id="sealed-direct-1",
@@ -1058,11 +1060,11 @@ class InMemoryNomadPort:
             block_seq=1,
             finalized=True,
             status_label="Hold finalised (2-of-3 SLH-DSA-128s checkpoint)",
-            total_locked_micro=_fa("total_locked_micro", "500391598", "500.391598 KNC"),
+            total_locked_micro=_fa("total_locked_micro", "500402792", "500.402792 KNC"),
             payout_to_host_micro=_fa("payout_to_host_micro", "400000000", "400.000000 KNC"),
-            refund_to_guest_micro=_fa("refund_to_guest_micro", "100212544", "100.212544 KNC"),
-            demurrage_to_commons_micro=_fa("demurrage_to_commons_micro", "179054", "0.179054 KNC"),
-            net_guest_cost_micro=_fa("net_guest_cost_micro", "400179054", "400.179054 KNC"),
+            refund_to_guest_micro=_fa("refund_to_guest_micro", "100223733", "100.223733 KNC"),
+            demurrage_to_commons_micro=_fa("demurrage_to_commons_micro", "179059", "0.179059 KNC"),
+            net_guest_cost_micro=_fa("net_guest_cost_micro", "400179059", "400.179059 KNC"),
             line_items=[
                 ReceiptLineItem(
                     label="Stay principal (2 nights)",
@@ -1072,12 +1074,12 @@ class InMemoryNomadPort:
                 ReceiptLineItem(
                     label="Refundable damage hold + unused carry returned",
                     party="Sam (guest)",
-                    amount_micro=_fa("amount_micro", "100212544", "100.212544 KNC"),
+                    amount_micro=_fa("amount_micro", "100223733", "100.223733 KNC"),
                 ),
                 ReceiptLineItem(
                     label="Demurrage swept to commons",
                     party="VOUCH-COMMONS collector",
-                    amount_micro=_fa("amount_micro", "179054", "0.179054 KNC"),
+                    amount_micro=_fa("amount_micro", "179059", "0.179059 KNC"),
                 ),
             ],
             bom=self._boms[BOM_CID_ACT1],
@@ -1093,7 +1095,7 @@ class InMemoryNomadPort:
                 reason_codes=[],
                 term_cid=offer.term_cid,
                 action_intent_digest=outcome.action_intent_digest,
-                exposure_micro=_fa("exposure_micro", "500391598", "500.391598 KNC"),
+                exposure_micro=_fa("exposure_micro", "500402792", "500.402792 KNC"),
                 receipt_digests=["s512:" + "11" * 64],
                 summary="Direct Nomad booking confirmed once.",
                 reconcilable=False,
@@ -1167,7 +1169,7 @@ class InMemoryNomadPort:
         )
         return TermsDraftResult(
             term_cid=TERM_CID_ACT1,
-            all_in_total_micro=_fa("all_in_total_micro", "500391598", "500.391598 KNC"),
+            all_in_total_micro=_fa("all_in_total_micro", "500402792", "500.402792 KNC"),
         )
 
     def submit_draft(
@@ -1277,11 +1279,11 @@ class InMemoryNomadPort:
             return existing
         raise KeyError(f"unknown operation {operation_id}")
 
-    def get_events(self, *, cursor: str | None = None, limit: int = 50) -> EventFeedPage:
+    def get_events(self, *, cursor: str | None = None) -> EventFeedPage:
         after_seq = 0
         if cursor and cursor.isdigit():
             after_seq = int(cursor)
-        filtered = [ev for ev in self._events if ev.seq > after_seq][:limit]
+        filtered = [ev for ev in self._events if ev.seq > after_seq]
         next_cursor = str(self._events[-1].seq) if self._events else "0"
         stream_complete = (
             self._stay is not None

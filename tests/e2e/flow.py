@@ -118,6 +118,7 @@ def pin_act1_terms(client: AgentClient) -> PinnedTermsResponse:
                 "amount": micro(act, str(hold["principal"])),
                 "release_rule_digest": rule,
                 "max_hold_epochs": str(hold["time_limit_hours"]),
+                **({"claim_window_epochs": str(hold["claim_window_hours"])} if "claim_window_hours" in hold else {}),
             }
         )
 

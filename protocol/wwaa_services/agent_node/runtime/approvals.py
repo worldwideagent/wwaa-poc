@@ -1,5 +1,8 @@
 """Owner-approval request lifecycle and cold-root verification.
 
+An admitted fault that can cost more than the mandate's limit has left is asked
+here too. The owner then approves one exact intent and nothing else.
+
 Owner-only acts (issuing a root mandate, bumping the policy epoch / client
 rebind, promoting into SPINE Procedures) always hand off to the trusted owner
 console on its own origin (``WWAA_CONSOLE_ORIGIN``) and are accepted back only
@@ -12,23 +15,37 @@ from __future__ import annotations
 import base64
 import secrets
 import threading
+from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import dumps, format_index, parse_index
+from wwaa_core.broker import (
+    GateEvaluation,
+    OwnerActionApproval,
+    action_approval_record,
+    action_intent_digest_with_effect,
+    check_action_approval,
+)
+from wwaa_core.canonical import dumps, format_index, loads_strict, parse_index
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, digest, digest_text, tag_for
-from wwaa_core.errors import ApiErrorCode, ReasonCode
+from wwaa_core.errors import ApiErrorCode, ReasonCode, Stage
 from wwaa_core.mandates import (
+    CHILD_SIGN_SUITE,
     DEFAULT_DENIED_RIGHTS_ACTIONS,
     ROOT_SIGN_SUITE,
     build_root_mandate,
     canonical_mandate_bytes,
+    key_id_for_record,
+    keyset_commitment,
+    keyset_with_new_key,
+    make_key_record,
     mandate_digest,
     verify_signature_block,
 )
 from wwaa_core.spine import HeadConflict
 from wwaa_core.types import record_digest, validate
 from wwaa_core.types.signing import SignPurpose
+from wwaa_core.wwap import OpEvent
 
 from wwaa_services.agent_node.api_contract import (
     ApiProblemError,
@@ -40,17 +57,21 @@ from wwaa_services.agent_node.api_contract import (
 )
 from wwaa_services.agent_node.border_contract import ServiceProblemError
 from wwaa_services.agent_node.mesh_contract import (
+    ActionApprovalCard,
     ApprovalRequestCardResponse,
     ApprovalRequestsListResponse,
     ApprovalRequestSummary,
     AssetLimitSummary,
     MandateApprovalCard,
+    OpenAmountSummary,
     OwnerApprovalAck,
     OwnerApprovalSubmission,
     PolicyUpdateApprovalCard,
 )
 from wwaa_services.agent_node.runtime.status import StatusUnavailableError
+from wwaa_services.isolated_signer.client import SignerClientError
 from wwaa_services.ledger_node.contract import (
+    AccountStatusResponse,
     LedgerClientError,
     LedgerOpRequest,
     PolicyUpdateRequest,
@@ -66,13 +87,17 @@ _EXPECTED_PURPOSE: dict[str, SignPurpose] = {
     "spine.owner_approval": SignPurpose.APPROVAL,
 }
 
+# A key change waits a day of the ledger for the owner. After that a new key is prepared.
+_KEY_CHANGE_OPEN_EPOCHS = 24
+_APPLIED_UPDATE = "applied_policy_update"
+
 
 class ApprovalManager:
     """Creates, serves, verifies, and applies owner-approved cold-root records."""
 
     def __init__(self, engine: AgentNodeEngine) -> None:
         self._engine = engine
-        self._resolution_lock = threading.Lock()
+        self._resolution_lock = threading.RLock()
 
     def request_mandate(
         self,
@@ -99,7 +124,11 @@ class ApprovalManager:
         cold_root_key_id = status.keyset["cold_root_key_id"]
         policy_digest = status.policy_state["active_policy_root"]
         runtime_entry = self._engine.genesis.runtimes.get(self._engine.config.runtime_id)
-        if runtime_entry is not None and runtime_entry.delegate_key_id is not None:
+        # After a key change the ledger's label of this node names the new key, not the one of genesis.
+        bound = status.delegate_bindings.get(self._engine.node_id)
+        if bound:
+            delegate_key_id = bound[0]
+        elif runtime_entry is not None and runtime_entry.delegate_key_id is not None:
             delegate_key_id = runtime_entry.delegate_key_id
         elif status.keyset["delegate_key_ids"]:
             delegate_key_id = status.keyset["delegate_key_ids"][0]
@@ -212,6 +241,7 @@ class ApprovalManager:
         kind: str,
         policy_update_body: dict[str, Any],
         expires_at: str,
+        new_delegate_key: dict[str, Any] | None = None,
     ) -> ApprovalHandoff:
         """Persist a pending ``EPOCH_BUMP`` or ``CLIENT_REBIND`` approval request."""
         record_type = "client.rebind" if kind == "CLIENT_REBIND" else "auth.policy_update"
@@ -224,7 +254,10 @@ class ApprovalManager:
             policy_epoch=validated["policy_epoch"],
             active_policy_root=validated.get("active_policy_root"),
             keyset_commitment=validated.get("keyset_commitment"),
-            new_delegate_key_id=validated.get("new_delegate_key_id"),
+            new_delegate_key_id=(
+                key_id_for_record(new_delegate_key) if new_delegate_key else validated.get("new_delegate_key_id")
+            ),
+            new_delegate_key=new_delegate_key,
             writer_fence=validated.get("writer_fence"),
             predecessor_update_digest=validated.get("predecessor_update_digest"),
         )
@@ -245,6 +278,205 @@ class ApprovalManager:
             expires_at=expires_at,
             status="PENDING",
         )
+
+    def request_key_change(self) -> ApprovalRequestSummary:
+        """Let the signer prepare a new working key, and ask the owner to put it in place of every old one.
+
+        The owner starts this from the console when a working key may be in other hands. Nothing
+        changes before the cold root has signed. A request that is still open is returned again:
+        a second prepared key would replace the one which the owner is about to sign for.
+        """
+        engine = self._engine
+        if engine._standby:
+            raise ServiceProblemError.from_reason(
+                ReasonCode.PRINCIPAL_MISMATCH, "this node acts for no account yet, so it has no key to change"
+            )
+        with self._resolution_lock:
+            try:
+                status = engine.status.get_account_status(engine.account_id, respect_pause=False)
+                epoch = engine.status.current_ledger_epoch(allow_cached=False)
+            except StatusUnavailableError as exc:
+                raise ServiceProblemError.from_reason(
+                    ReasonCode.VERIFICATION_UNAVAILABLE, f"attested ledger status unavailable: {exc}"
+                ) from exc
+            self.catch_up_policy_update(status)
+            policy = status.policy_state
+            for row in engine.store.list_approvals(status="PENDING"):
+                if (
+                    row["kind"] == "EPOCH_BUMP"
+                    and row["card"]["expected_policy_epoch"] == policy["policy_epoch"]
+                    and epoch < parse_index(row["expires_at"])
+                ):
+                    digest_ = row["approval_request_digest"]
+                    break
+            else:
+                staged = engine.signer.prepare_rotation(account_id=engine.account_id)
+                if not staged.ok or staged.public_key is None:
+                    raise ServiceProblemError.from_reason(
+                        staged.code or ReasonCode.VERIFICATION_UNAVAILABLE, "the signer prepared no new key"
+                    )
+                key = make_key_record(CHILD_SIGN_SUITE, staged.public_key)
+                keyset = keyset_with_new_key(status.keyset, key_id_for_record(key))
+                digest_ = self.create_policy_update_request(
+                    kind="EPOCH_BUMP",
+                    policy_update_body={
+                        "schema": "wwaa-poc/auth.policy_update/1",
+                        "account_id": engine.account_id,
+                        "expected_policy_epoch": policy["policy_epoch"],
+                        "policy_epoch": keyset["policy_epoch"],
+                        "active_policy_root": policy["active_policy_root"],
+                        "predecessor_update_digest": policy.get("update_digest"),
+                        "keyset_commitment": keyset_commitment(keyset),
+                    },
+                    expires_at=format_index(epoch + _KEY_CHANGE_OPEN_EPOCHS),
+                    new_delegate_key=key,
+                ).approval_request_digest
+        return ApprovalRequestSummary(
+            approval_request_digest=digest_, kind="EPOCH_BUMP", account_id=engine.account_id, status="PENDING"
+        )
+
+    def catch_up_policy_update(self, status: AccountStatusResponse) -> None:
+        """Apply a policy update that the ledger has and this node has missed.
+
+        The owner console goes to the ledger first, so that a stolen key stops even if this node
+        does not answer. When the message to this node is lost, its signer would otherwise go on
+        with a key that nobody accepts any more. The signer checks the owner's signature again.
+        """
+        env = status.active_update
+        if env is None or env["type"] != "auth.policy_update" or env["payload"]["account_id"] != self._engine.account_id:
+            return
+        update_digest = digest_text(record_digest("auth.policy_update", env["payload"]))
+        with self._resolution_lock:
+            if self._engine.store.get_meta(_APPLIED_UPDATE) == update_digest:
+                return
+            epoch = self._engine.status.current_ledger_epoch(allow_cached=True)
+            signature = env["att"][0]
+            self._apply_verified_policy_update("auth.policy_update", env["payload"], signature, status, epoch)
+            if self._engine.store.resolve_approval(
+                approval_request_digest=update_digest,
+                status="APPROVED",
+                signed_record_type="auth.policy_update",
+                signed_record=env["payload"],
+                signature=signature,
+                verified_cold_root_key_id=signature["key_id"],
+            ):
+                self._emit_approval_resolved(update_digest, "APPROVED")
+
+    def _fault_questions(self, hold_id: str) -> list[dict[str, Any]]:
+        """Return what the owner was asked about faults on one hold, newest first."""
+        return [
+            row for row in self._engine.store.list_approvals()
+            if row["kind"] == "ACTION_APPROVAL"
+            and row["card"]["action"]["disposition"]["hold_id"] == hold_id
+        ]
+
+    def owner_word_on_fault(self, disposition: Mapping[str, Any], *, operation_id: str) -> dict[str, Any]:
+        """Return what the owner has said about this fault, as the gate's snapshot takes it.
+
+        A "no" refuses this disposition under any proposal id. Every other one on the same
+        hold then goes to the owner too, or a slightly lower amount would get past that "no".
+        Neither ends with a new mandate or policy epoch: nobody has asked the owner again.
+
+        One operation can have several approvals: a new mandate gives the same draft another
+        intent, and a later one can bring the first back. The gate takes the one that fits.
+        """
+        subject = digest_text(record_digest("dispute.disposition", dict(disposition)))
+        rows = self._fault_questions(str(disposition["hold_id"]))
+        refused = [row["card"]["disposition_digest"] for row in rows if row["status"] == "REJECTED"]
+        return {
+            "owner_refused": subject in refused,
+            "owner_decides": bool(refused),
+            "owner_approvals": tuple(
+                OwnerActionApproval(row["signed_record"], row["signature"])
+                for row in rows
+                if row["status"] == "APPROVED" and row["card"]["operation_id"] == operation_id
+            ),
+        }
+
+    def ask_about_fault(
+        self, gate_eval: GateEvaluation, *, operation_id: str, policy_epoch: str, ledger_epoch: int
+    ) -> ApprovalHandoff:
+        """Put one admitted fault before the owner.
+
+        While a question about the same hold is open, no second one is asked. Otherwise a
+        payer could fill the owner's inbox with one proposal after another. An approved
+        finding is not asked about again once the approved draft has gone ahead.
+        """
+        intent, disposition = gate_eval.approval_intent, gate_eval.approval_payload
+        assert intent is not None and disposition is not None
+        request = action_intent_digest_with_effect(intent)
+        subject = digest_text(record_digest("dispute.disposition", disposition))
+        with self._engine.store.write_tx():
+            for row in self._fault_questions(disposition["hold_id"]):
+                same = row["card"]["disposition_digest"] == subject
+                if (
+                    row["approval_request_digest"] == request
+                    or row["card"]["policy_epoch"] != policy_epoch
+                    or row["status"] not in ({"PENDING", "APPROVED"} if same else {"PENDING"})
+                    or ledger_epoch >= parse_index(row["expires_at"])
+                ):
+                    continue
+                if row["card"]["operation_id"] == operation_id:
+                    # The same draft now has another intent, for example under a new mandate. An answer
+                    # to the old question would approve something that nobody will send.
+                    self._engine.store.resolve_approval(
+                        approval_request_digest=row["approval_request_digest"], status="EXPIRED"
+                    )
+                    continue
+                asked_for = self._engine.store.get_operation(row["card"]["operation_id"])
+                stage = Stage.DRAFT.value if asked_for is None else asked_for["stage"]
+                # The app may have lost an approved draft that it never sent again. Another draft
+                # cannot use that approval, so it must not wait for it either.
+                over = {Stage.DENIED.value} if row["status"] == "PENDING" else {Stage.DENIED.value, Stage.DRAFT.value}
+                if stage not in over:
+                    return self.get_approval_handoff(row["approval_request_digest"])
+            card = ActionApprovalCard(
+                action_kind=ActionKind(intent["action_kind"]),
+                recipient_authority_id=intent["recipient_authority_id"],
+                term_cid=intent["term_cid"],
+                all_in_asset_limits=[
+                    AssetLimitSummary(
+                        asset_id=row["asset_id"], exponent=FIXTURE_ASSET_EXPONENT, max_amount=row["max_amount"]
+                    )
+                    for row in intent["all_in_asset_limits"]
+                ],
+                expires_at=intent["expires_at"],
+                disposition=disposition,
+            )
+            question = {
+                "operation_id": operation_id,
+                "policy_epoch": policy_epoch,
+                "disposition_digest": subject,
+                "action": card.model_dump(mode="json"),
+            }
+            self._engine.store.save_approval_request(
+                approval_request_digest=request,
+                kind="ACTION_APPROVAL",
+                subject_digest=request,
+                status="PENDING",
+                expires_at=intent["expires_at"],
+                card=question,
+                canonical_payload_b64=base64.b64encode(dumps(intent)).decode("ascii"),
+                canonical_payload_digest=request,
+                epoch=ledger_epoch,
+            )
+            # The same intent has the same digest, also after its question was withdrawn.
+            self._engine.store.ask_again(request, card=question, epoch=ledger_epoch)
+            return self.get_approval_handoff(request)
+
+    def approval_in_use(self, gate_eval: GateEvaluation, *, operation_id: str) -> ApprovalHandoff | None:
+        """Return the approval an operation goes ahead on, and withdraw a question it no longer needs."""
+        intent = gate_eval.action_intent
+        if intent is None or intent["action_kind"] != ActionKind.DISPUTE_SUBMIT.value:
+            return None
+        for row in self._engine.store.list_approvals(status="PENDING"):
+            if row["kind"] == "ACTION_APPROVAL" and row["card"]["operation_id"] == operation_id:
+                self._engine.store.resolve_approval(
+                    approval_request_digest=row["approval_request_digest"], status="EXPIRED"
+                )
+        if gate_eval.owner_approval is None:
+            return None
+        return self.get_approval_handoff(action_intent_digest_with_effect(intent))
 
     def _make_handoff(
         self,
@@ -281,6 +513,12 @@ class ApprovalManager:
         status: ApprovalStatusName | None = None,
     ) -> ApprovalRequestsListResponse:
         """List stored approval request summaries for the owner console inbox."""
+        try:
+            self.catch_up_policy_update(
+                self._engine.status.get_account_status(self._engine.account_id, respect_pause=False)
+            )
+        except (StatusUnavailableError, ServiceProblemError, SignerClientError):
+            pass  # The list is a plain read. The next draft tries again and says what is wrong.
         rows = self._engine.store.list_approvals(status=status)
         return ApprovalRequestsListResponse(
             requests=[
@@ -291,8 +529,49 @@ class ApprovalManager:
                     status=r["status"],
                 )
                 for r in rows
-            ]
+            ],
+            open_amounts=self._open_amounts(),
         )
+
+    def _open_amounts(self) -> list[OpenAmountSummary]:
+        """Return what is set aside until an operation has a final result, oldest first."""
+        store = self._engine.store
+        found: list[OpenAmountSummary] = []
+
+        def add(op: dict[str, Any] | None, asset_id: str, amount: int, *, approved: bool) -> None:
+            if op is None or amount == 0:
+                return
+            since = [
+                row["recorded_epoch"] for row in store.get_operation_history(op["operation_id"])
+                if row["event_name"] == OpEvent.RESERVE.value
+            ]
+            found.append(OpenAmountSummary(
+                account_id=self._engine.account_id,
+                operation_id=op["operation_id"],
+                action_kind=ActionKind(op["action_kind"]),
+                stage=Stage(op["stage"]),
+                asset_id=asset_id,
+                exponent=FIXTURE_ASSET_EXPONENT,
+                amount=str(amount),
+                since_epoch=format_index(since[-1] if since else op["recorded_epoch"]),
+                approved_by_owner=approved,
+            ))
+
+        for _, held in store.load_budget_ledger(self._engine.account_id).reservations:
+            # Only ``amount`` counts against the limit. It includes the fee.
+            add(store.get_operation(held.operation_id), held.key.asset_id, held.amount, approved=False)
+        for row in store.list_approvals(status="APPROVED"):
+            if row["kind"] != "ACTION_APPROVAL":
+                continue
+            op = store.get_operation(row["card"]["operation_id"])
+            if (
+                op is not None
+                and Stage(op["stage"]) in {Stage.RESERVED, Stage.DISPATCHED, Stage.UNKNOWN}
+                and (op["approval"] or {}).get("approval_request_digest") == row["approval_request_digest"]
+            ):
+                for limit in row["card"]["action"]["all_in_asset_limits"]:
+                    add(op, limit["asset_id"], int(limit["max_amount"]), approved=True)
+        return sorted(found, key=lambda entry: (int(entry.since_epoch), entry.operation_id))
 
     def get_approval_request_card(self, approval_request_digest: str) -> ApprovalRequestCardResponse:
         """Return canonical bytes and typed card fields for ``owner-console``."""
@@ -320,7 +599,7 @@ class ApprovalManager:
                 if kind in {"EPOCH_BUMP", "CLIENT_REBIND"}
                 else None
             ),
-            action_card=None,
+            action_card=ActionApprovalCard.model_validate(card["action"]) if kind == "ACTION_APPROVAL" else None,
             untrusted_app_label=None,
         )
 
@@ -370,7 +649,9 @@ class ApprovalManager:
                 ReasonCode.VERIFICATION_UNAVAILABLE,
                 f"cannot verify approval expiry without ledger clock: {exc}",
             ) from exc
-        if current_epoch > parse_index(req["expires_at"]):
+        # An approved intent is good up to its expiry, not including it. The gate counts the same way.
+        last_epoch = parse_index(req["expires_at"]) - (body.kind == "ACTION_APPROVAL")
+        if current_epoch > last_epoch:
             raise ServiceProblemError.from_reason(
                 ReasonCode.VALIDITY_EXPIRED,
                 f"approval request expired at epoch {req['expires_at']} (current {current_epoch})",
@@ -430,7 +711,24 @@ class ApprovalManager:
             )
 
         rec_digest = digest_text(record_digest(body.signed_record_type, body.signed_record))
-        if rec_digest != req["canonical_payload_digest"]:
+        expected_digest = req["canonical_payload_digest"]
+        if body.kind == "ACTION_APPROVAL":
+            # The owner signs a record that names the intent. The request keeps the intent itself.
+            intent = loads_strict(base64.b64decode(req["canonical_payload_b64"]), reject_noncanonical=True)
+            expected_digest = digest_text(record_digest("spine.owner_approval", action_approval_record(intent)))
+            why = check_action_approval(
+                OwnerActionApproval(body.signed_record, body.signature),
+                action_intent=intent,
+                cold_root_key=cold_root_key,
+                cold_root_key_id=cold_root_key_id,
+                policy_epoch=parse_index(status.policy_state["policy_epoch"]),
+                execution_domain_digest=status.execution_domain_digest,
+            )
+            if why:
+                raise ServiceProblemError.from_reason(
+                    why[0], "the signed approval is not one of exactly this action", extra_reasons=why
+                )
+        if rec_digest != expected_digest:
             raise ServiceProblemError.from_reason(
                 ReasonCode.EVIDENCE_SIGNATURE_INVALID,
                 "signed record digest does not match approval request canonical bytes",
@@ -617,16 +915,20 @@ class ApprovalManager:
         """Apply a cold-root policy update ledger-FIRST, then isolated signer (Finding #7)."""
         update_digest = digest_text(record_digest(record_type, policy_body))
         new_epoch = parse_index(policy_body["policy_epoch"])
-        cur_ledger_epoch = parse_index(status.policy_state["policy_epoch"])
-        already_on_ledger = cur_ledger_epoch == new_epoch and (
-            status.policy_state.get("predecessor_update_digest") == update_digest
-            or (
-                record_type == "client.rebind"
-                and status.active_writer_fence == policy_body["writer_fence"]
-                and policy_body["new_delegate_key_id"] in status.keyset["delegate_key_ids"]
-                and policy_body.get("target_kem_key_id") == status.keyset.get("kem_key_id")
-            )
+        current = status.active_update
+        already_on_ledger = (
+            current is not None
+            and current["type"] == record_type
+            and digest_text(record_digest(record_type, current["payload"])) == update_digest
         )
+        request = self._engine.store.get_approval(update_digest)
+        new_key = None if request is None else request["card"].get("new_delegate_key")
+        keys: dict[str, Any] = {}
+        if new_key is not None and not already_on_ledger:
+            key_id = key_id_for_record(new_key)
+            keys = {"new_keyset": keyset_with_new_key(status.keyset, key_id), "new_keys": {key_id: new_key}}
+        # The signer takes the key that this keyset names, also when this node no longer has the request.
+        new_keyset = keys.get("new_keyset", status.keyset) if record_type == "auth.policy_update" else None
 
         # 1. Commit to the ledger FIRST (skipping if owner-console or a prior retry already finalized it).
         checkpoint_seq: str | None = status.checkpoint_seq
@@ -637,6 +939,7 @@ class ApprovalManager:
                         record_type=record_type,  # type: ignore[arg-type]
                         body=policy_body,
                         signature=cold_sig,
+                        **keys,
                         await_finality=True,
                         wait_ms=self._engine.config.ledger_wait_ms,
                     ),
@@ -703,7 +1006,7 @@ class ApprovalManager:
                     ReasonCode.VERIFICATION_UNAVAILABLE,
                     f"ledger policy update not yet finalized (status={resp.status})",
                 )
-            checkpoint_seq = resp.checkpoint_seq
+            checkpoint_seq = self._checked_checkpoint(resp.checkpoint_seq, without_change=status.checkpoint_seq)
 
         self._engine.store.update_policy_update_registration(
             update_digest=update_digest,
@@ -743,6 +1046,7 @@ class ApprovalManager:
             m=ack_ctx,
             policy_update=policy_body,
             cold_root_signature=cold_sig,
+            new_keyset=new_keyset,
         )
         if not sign_res.ok:
             # Idempotent retry: accept if signer is already at new_epoch.
@@ -753,13 +1057,20 @@ class ApprovalManager:
                     sign_res.code or ReasonCode.POLICY_EPOCH_CAS_CONFLICT,
                     "isolated signer refused policy update",
                 )
+        if new_keyset is not None:
+            active = self._engine.signer.get_public("delegate", account_id=policy_body["account_id"])
+            if active.key_id not in new_keyset["delegate_key_ids"]:
+                raise ServiceProblemError.from_reason(
+                    ReasonCode.KEY_NOT_IN_KEYSET, "the signer holds another working key than the owner enrolled"
+                )
+        self._engine.store.set_meta(_APPLIED_UPDATE, update_digest)
 
         new_epoch_str = format_index(new_epoch)
         self._engine.store.set_meta("policy_epoch", new_epoch_str)
         self._engine.emit_event(
             kind="policy.epoch_changed",
             verification={
-                "verified": True,
+                "verified": checkpoint_seq is not None,
                 "sender_authority_id": self._engine.genesis.ledger_issuer(),
                 "policy_epoch": new_epoch_str,
                 "checkpoint_seq": checkpoint_seq,
@@ -771,7 +1082,29 @@ class ApprovalManager:
             if isinstance(bound_account, str):
                 self._engine.bind_runtime(bound_account)
 
+    def _checked_checkpoint(self, reported_seq: str | None, *, without_change: str) -> str | None:
+        """Sequence of a checked checkpoint that covers a change, or None.
+
+        It is at or above the one that the ledger names, and later than the checkpoint at
+        which this node still saw the account without the change.
+        """
+        if reported_seq is None:
+            return None
+        required_seq = max(parse_index(reported_seq), parse_index(without_change) + 1)
+        try:
+            latest = self._engine.status._covering_checkpoint(required_seq)
+        except StatusUnavailableError:
+            return None
+        return str(latest.body["sequence"])
+
     def _emit_approval_resolved(self, approval_request_digest: str, status_val: str) -> None:
+        row = self._engine.store.get_approval(approval_request_digest)
+        if row is not None and row["kind"] == "ACTION_APPROVAL":
+            # The draft that waits for this answer shows it too.
+            op = self._engine.store.get_operation(row["card"]["operation_id"])
+            if op is not None and op["stage"] == Stage.DRAFT.value:
+                op["approval"] = self.get_approval_handoff(approval_request_digest).model_dump(mode="json")
+                self._engine.store.save_operation(op)
         self._engine.emit_event(
             kind="approval.resolved",
             verification={

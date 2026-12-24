@@ -7,10 +7,22 @@
       "repository": "usnistgov/ACVP-Server",
       "tag": "v1.1.0.42",
       "path": "gen-val/json-files/SLH-DSA-sigVer-FIPS205/internalProjection.json",
+      "url": "https://raw.githubusercontent.com/usnistgov/ACVP-Server/v1.1.0.42/gen-val/json-files/SLH-DSA-sigVer-FIPS205/internalProjection.json",
+      "bytes": 30731848,
       "sha256": "a013fc2104f4ed4799d96d51141f65b965969b2cf10646626a021b6d456ce792",
       "licence": "US Government work, public domain (17 U.S.C. 105)",
       "vendored_into": "fips205_sigver.v1.json",
       "selection": "External-interface pure (non-prehash) groups for SLH-DSA-SHAKE-128s (tg25, 10 cases) and SLH-DSA-SHAKE-128f (tg7, 10 cases), including both passing cases and every failure reason."
+    },
+    {
+      "id": "rfc8785-text",
+      "document": "RFC 8785",
+      "url": "https://www.rfc-editor.org/rfc/rfc8785.txt",
+      "bytes": 41879,
+      "sha256": "63d52294eb0e3f0014174288186d388b4ddbf2c67d1ce8af1d9726eb0c3ab240",
+      "licence": "See NOTICE for the RFC's copyright notice; the text itself is not vendored",
+      "vendored_into": "jcs.v1.json",
+      "selection": "The examples of Sections 3.2.2 to 3.2.4 that fit the integer-only profile: property sorting, string and literals (origin 'rfc8785')."
     }
   ],
   "vendored_files": {
@@ -22,8 +34,8 @@
     },
     "jcs.v1.json": {
       "format": "wwaa-poc.jcs-vectors/1",
-      "sha256": "135555e7b5463a6b9ecb01c4e5f388572eec0c84a2fda700923bb189ba077997",
-      "origin_summary": "Per-case origin marked: 'rfc8785' (RFC 8785 examples) and 'verify2' (wwaa-poc integer-only profile cases).",
+      "sha256": "2adedfc7fa2e9ae2c4db6e54079323a0aaf65c6b2bef62288cca4decb6bf258b",
+      "origin_summary": "Per-case origin marked: 'rfc8785' (exact RFC 8785 examples) and 'verify2' (wwaa-poc integer-only profile cases, some adapted from RFC examples and named so).",
       "licence": "Apache-2.0 (wwaa-poc cases); RFC 8785 example cases: see NOTICE for the RFC's copyright notice"
     },
     "digest.v1.json": {

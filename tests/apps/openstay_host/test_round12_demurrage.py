@@ -1,6 +1,6 @@
 """Demurrage on the stay card names the hold the amount came from.
 
-The finished card showed "Demurrage to commons" twice, 0.134292 and 0.044762,
+The finished card showed "Demurrage to commons" twice, 0.134292 and 0.044767,
 with no way to tell the stay hold from the refundable hold. The display
 strings stay the node's own text.
 """
@@ -58,7 +58,7 @@ def test_each_demurrage_names_the_hold_it_came_from(client_factory: ClientFactor
         episode_id=fixture_digest(91),
         term_cid=term_cid,
         sender_authority_id="sam",
-        payload={"max_total": "500391598", "term_cid": term_cid},
+        payload={"max_total": "500402792", "term_cid": term_cid},
     )
     _hold_open(stub, term_cid, "h1", ACT1_PRIMARY_PRINCIPAL, ACT1_PRIMARY_LOCKED)
     _hold_open(stub, term_cid, "h2", ACT1_SECONDARY_PRINCIPAL, ACT1_SECONDARY_LOCKED)

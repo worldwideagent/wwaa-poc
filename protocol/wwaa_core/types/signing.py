@@ -159,6 +159,7 @@ _EXTENSION_NAMES = (
     "policy_update",
     "cold_root_signature",
     "activate_pending_key",
+    "new_keyset",
     "approval_code",
     "approval_binding",
     "owner_approval",
@@ -166,12 +167,16 @@ _EXTENSION_NAMES = (
 )
 _ALLOWED_EXTENSIONS: dict[str, frozenset[str]] = {
     "SIGN_DISPATCH": frozenset({"payload_type", "payload", "recheck_context"}),
-    "SIGN_WWAP_ENVELOPE": frozenset({"payload_type", "payload", "recheck_context"}),
+    "SIGN_WWAP_ENVELOPE": frozenset(
+        {"payload_type", "payload", "recheck_context", "owner_approval", "owner_approval_signature"}
+    ),
     "SIGN_CHILD_MANDATE": frozenset({"payload_type", "payload", "recheck_context"}),
     "SIGN_SPINE_DECISION": frozenset(
         {"payload_type", "payload", "owner_approval", "owner_approval_signature"}
     ),
-    "APPLY_POLICY_UPDATE": frozenset({"policy_update", "cold_root_signature", "activate_pending_key"}),
+    "APPLY_POLICY_UPDATE": frozenset(
+        {"policy_update", "cold_root_signature", "activate_pending_key", "new_keyset"}
+    ),
     "KEM_DECAPSULATE": frozenset({"envelope", "sender_key"}),
     "PREPARE_ROTATION": frozenset(),
     "GET_PUBLIC": frozenset(),
@@ -279,7 +284,19 @@ class SignerRequest(Record):
 
     On ``SIGN_SPINE_DECISION``, optional ``owner_approval`` is a
     ``spine.owner_approval`` record. It is validated when present, and null
-    is allowed. Other operations refuse the field. The example omits it.
+    is allowed. The example omits it. On ``SIGN_WWAP_ENVELOPE`` the same field
+    carries the owner's approval of one action, with ``owner_approval_signature``
+    beside it and its digest in ``evidence.approval_digest``. It accompanies the
+    evidence pair, and the authorization then has the binding kind ``APPROVAL``.
+    Other operations refuse the field.
+
+    On ``APPLY_POLICY_UPDATE``, ``new_keyset`` is the keyset whose commitment
+    an ``auth.policy_update`` carries. The signer takes the prepared key that
+    this keyset names, or remains with its active key if the keyset names that
+    one. It refuses the update if the keyset is absent, has another commitment
+    or names neither. ``client.rebind`` names its key itself and needs no
+    keyset. ``activate_pending_key`` never chooses a key. With it, the signer
+    refuses a ``client.rebind`` that names none of its keys.
 
     On ``SIGN_ROOT_MANDATE``, ``SIGN_POLICY_UPDATE`` and ``SIGN_APPROVAL``,
     optional ``approval_binding`` has exactly ``account_id``, ``node_id``,
@@ -321,6 +338,7 @@ class SignerRequest(Record):
         Field("policy_update", "opaque", optional=True, null=True, max_bytes=_REQUEST_BODY_MAX),
         ref("cold_root_signature", "signature.block", optional=True, null=True),
         boolean("activate_pending_key", optional=True),
+        ref("new_keyset", "keyset", optional=True, null=True),
         Field(
             "approval_code",
             "str",
@@ -640,6 +658,7 @@ def _check_request_extensions(obj: dict[str, Any]) -> None:
     _check_policy_pair(obj)
     _check_envelope_pair(obj)
     _check_gated_evidence(obj)
+    _check_action_approval(obj)
 
 
 def _check_payload_pair(obj: dict[str, Any], op: str) -> None:
@@ -675,6 +694,31 @@ def _check_policy_pair(obj: dict[str, Any]) -> None:
             "expected auth.policy_update or client.rebind schema",
         )
     obj["policy_update"] = validate(type_id, raw)
+
+
+def _check_action_approval(obj: dict[str, Any]) -> None:
+    """An approval of an action comes whole: the record, its signature, its digest and the binding."""
+    if obj["type"] != SignerOp.SIGN_WWAP_ENVELOPE.value:
+        return
+    if _given(obj, "owner_approval") != _given(obj, "owner_approval_signature"):
+        raise SchemaError(
+            "signer.request", "owner_approval and owner_approval_signature are supplied together"
+        )
+    evidence = obj["evidence"]
+    if not _given(obj, "owner_approval"):
+        if evidence.get("authorization", {}).get("binding_kind") == "APPROVAL":
+            raise SchemaError("signer.request.owner_approval", "an approval binding needs the approval")
+        return
+    digest_of_record = _record_digest_text("spine.owner_approval", obj["owner_approval"])
+    binding = evidence.get("authorization", {})
+    if (
+        evidence["approval_digest"] != digest_of_record
+        or binding.get("binding_kind") != "APPROVAL"
+        or binding.get("binding_digest") != digest_of_record
+    ):
+        raise SchemaError(
+            "signer.request.owner_approval", "evidence and authorization must name this approval"
+        )
 
 
 def _record_digest_text(type_id: str, body: dict[str, Any]) -> str:

@@ -27,6 +27,7 @@ from wwaa_core.types import validate
 from wwaa_core.wwap import (
     DeliveryError,
     MemoryNonceStore,
+    OpEvent,
     operation_id_for_draft,
     seal_to_recipient,
 )
@@ -34,6 +35,7 @@ from wwaa_core.wwap import open_sealed as wwap_open_sealed
 from wwaa_core.wwap.messages import sealed_delivery as build_sealed_envelope
 
 from wwaa_services.agent_node.api_contract import (
+    CLOSED_HOLD_STATES,
     ApiProblemError,
     CallerAuth,
     DraftIntentRequest,
@@ -64,7 +66,7 @@ class SealedManager:
             for row in known:
                 try:
                     lh = self._engine.ledger.get_ledger_hold(row["hold_id"])
-                    if lh.state in {"OPEN", "FROZEN", "SETTLED", "RELEASED"}:
+                    if lh.state in {"OPEN", "FROZEN", *CLOSED_HOLD_STATES}:
                         return True
                 except Exception:
                     continue
@@ -74,7 +76,7 @@ class SealedManager:
             for line in pinned["terms"].get("holds", []):
                 try:
                     lh = self._engine.ledger.get_ledger_hold(line["hold_id"])
-                    if lh.term_cid == term_cid and lh.state in {"OPEN", "FROZEN", "SETTLED", "RELEASED"}:
+                    if lh.term_cid == term_cid and lh.state in {"OPEN", "FROZEN", *CLOSED_HOLD_STATES}:
                         return True
                 except Exception:
                     continue
@@ -362,72 +364,26 @@ class SealedManager:
                 self._engine.store.save_operation(op_record)
 
         # Dispatch ciphertext-only signed access.release envelope to recipient's border.
-        final_stage = Stage.CONFIRMED
-        final_decision = Decision.ALLOW
-        final_sub_state: SubState | None = None
-        final_reasons: list[ReasonCode] = []
+        # Stage, history and the event commit together. A stop before that
+        # leaves the operation DISPATCHED, which a restart opens again.
+        event = OpEvent.CONFIRM
         try:
             border_resp = peer_client.post_spine_episode(signed_env)
             if not border_resp.accepted:
-                final_stage = Stage.UNKNOWN
-                final_decision = Decision.INDETERMINATE
-                final_sub_state = SubState.PENDING
-                final_reasons = [ReasonCode.EFFECT_UNKNOWN]
+                event = OpEvent.LOSE_ACK
         except (ServiceClientError, httpx.HTTPError, OSError, TimeoutError) as exc:
             logging.getLogger(__name__).warning("sealed delivery dispatch failed for %s: %s", op_id, exc)
-            final_stage = Stage.UNKNOWN
-            final_decision = Decision.INDETERMINATE
-            final_sub_state = SubState.PENDING
-            final_reasons = [ReasonCode.EFFECT_UNKNOWN]
-
-        op_record["stage"] = final_stage.value
-        op_record["decision"] = final_decision.value
-        op_record["sub_state"] = None if final_sub_state is None else final_sub_state.value
-        op_record["reason_codes"] = [r.value for r in final_reasons]
-        self._engine.store.save_operation(op_record)
-
-        self._engine.store.append_flow_log(
-            operation_id=op_id,
-            proposal_id=draft_req.proposal_id,
-            action_kind=ActionKind.DELIVER_SEALED.value,
-            decision=final_decision.value,
-            sub_state=None if final_sub_state is None else final_sub_state.value,
-            reason_codes=[r.value for r in final_reasons],
-            stage=final_stage.value,
-            action_intent_digest=intent_digest,
-            term_cid=body.term_cid,
-            signer_invoked=True,
-            epoch=ledger_epoch,
-        )
-        policy_epoch = str(
-            signed_env["att"][0]["ctx"]["policy_epoch"]
-            if isinstance(signed_env, dict) and signed_env.get("att")
-            else self._engine.store.get_meta("policy_epoch", "1")
-        )
-        self._engine.emit_event(
-            kind="operation.updated",
-            operation_id=op_id,
-            term_cid=body.term_cid,
-            verification={
-                "verified": True,
-                "sender_authority_id": self._engine.account_id,
-                "policy_epoch": policy_epoch,
-                "checkpoint_seq": None,
-            },
-            payload={
-                "operation_id": op_id,
-                "action_kind": ActionKind.DELIVER_SEALED.value,
-                "stage": final_stage.value,
-                "decision": final_decision.value,
-            },
+            event = OpEvent.LOSE_ACK
+        self._engine.gate_runner.save_outcome(
+            op_record, event, epoch=ledger_epoch, from_stage=Stage.DISPATCHED, flow_log=True,
         )
         resp = SealedCreateResponse(
             sealed_id=sealed_id,
             operation_id=op_id,
-            decision=final_decision,
-            sub_state=final_sub_state,
-            reason_codes=final_reasons,
-            stage=final_stage,
+            decision=Decision(op_record["decision"]),
+            sub_state=None if op_record["sub_state"] is None else SubState(op_record["sub_state"]),
+            reason_codes=[ReasonCode(r) for r in op_record["reason_codes"]],
+            stage=Stage(op_record["stage"]),
             signer_invoked=True,
         )
         self._engine.store.save_idempotency(

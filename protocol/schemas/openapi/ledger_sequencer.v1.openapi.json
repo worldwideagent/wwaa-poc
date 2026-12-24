@@ -23,6 +23,20 @@
             ],
             "title": "Active Rebind"
           },
+          "active_update": {
+            "anyOf": [
+              {
+                "description": "Frozen wire record wwap.envelope/1 validated by wwaa_core.types.validate.",
+                "title": "WwapEnvelopeRecord",
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The finalised auth.policy_update or client.rebind that set the current policy epoch, with the owner's signature. A node that missed it takes it from here. Null in the epoch of genesis.",
+            "title": "Active Update"
+          },
           "active_writer_fence": {
             "anyOf": [
               {
@@ -302,6 +316,19 @@
             ],
             "title": "Checkpoint Seq"
           },
+          "payer_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What the payer of a hold got from this transaction as its payer: carry left over, an award, a release or a refund. A share of the rights fee that the same account earned is not in it; the postings do not say which credit is which. Null for a transaction that pays nothing out of a hold.",
+            "title": "Payer Amount"
+          },
           "recorded_epoch": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
             "title": "Recorded Epoch",
@@ -530,6 +557,19 @@
             "title": "Frozen Slices",
             "type": "array"
           },
+          "funded_epoch": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The last epoch for which the hold is funded: limit plus claim window.",
+            "title": "Funded Epoch"
+          },
           "hold_account": {
             "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
             "title": "Hold Account",
@@ -539,6 +579,19 @@
             "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
             "title": "Hold Id",
             "type": "string"
+          },
+          "limit_epoch": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The epoch at which the default of the terms closes the undisputed part.",
+            "title": "Limit Epoch"
           },
           "live_amount": {
             "pattern": "^(0|[1-9][0-9]{0,19})$",
@@ -555,6 +608,14 @@
             "title": "Max Hold Epochs",
             "type": "string"
           },
+          "open_claims": {
+            "description": "What each party is still owed when the hold closed with less than it owed (state COVERAGE_BREACH); empty otherwise. This is the unpaid part of its award. When the disposition named a fault of the payee, the payer's claim also has the part of the restitution that the lien could not pay. No operation of this ledger pays such a claim later.",
+            "items": {
+              "$ref": "#/components/schemas/LedgerOpenClaim"
+            },
+            "title": "Open Claims",
+            "type": "array"
+          },
           "payer_account": {
             "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
             "title": "Payer Account",
@@ -570,12 +631,26 @@
             "title": "Ref Epoch",
             "type": "string"
           },
+          "reference_amount": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a full refund restores: the backing of the open principal without the decay.",
+            "title": "Reference Amount"
+          },
           "state": {
             "enum": [
               "OPEN",
               "FROZEN",
               "SETTLED",
-              "RELEASED"
+              "RELEASED",
+              "COVERAGE_BREACH"
             ],
             "title": "State",
             "type": "string"
@@ -646,7 +721,7 @@
         "type": "object"
       },
       "LedgerOp": {
-        "description": "Closed journal operations. Zero-posting ops carry an empty posting list.\n\n``HOLD_FREEZE_SLICE`` is not one of those ops. The transaction record\nallows that op an empty posting list, and a balanced pair remains valid.",
+        "description": "Closed journal operations. Zero-posting ops carry an empty posting list.\n\n``HOLD_FREEZE_SLICE`` is not one of those ops. The form of the transaction\nrecord allows that op an empty posting list or a balanced pair. This ledger\nwrites the empty list and refuses the pair.",
         "enum": [
           "ISSUE_FIXTURE",
           "BOND_POST",
@@ -739,6 +814,19 @@
             ],
             "title": "Checkpoint Seq"
           },
+          "fault_cost": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "What a disposition that names the payee's fault has cost the payee: what its lien paid and what is still open as a claim. Null for every other operation.",
+            "title": "Fault Cost"
+          },
           "inclusion_proof": {
             "anyOf": [
               {
@@ -820,6 +908,35 @@
         "title": "LedgerOpResponse",
         "type": "object"
       },
+      "LedgerOpenClaim": {
+        "additionalProperties": false,
+        "description": "What one account is still owed from a hold whose coverage was breached.",
+        "properties": {
+          "account_ref": {
+            "pattern": "^(?:(?:spendable|hold|lien|bond_free|bond_frozen):[a-z0-9][a-z0-9._:-]{0,127}|commons:collector|commons:reserve|issuer|suspense)$",
+            "title": "Account Ref",
+            "type": "string"
+          },
+          "amount": {
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Amount",
+            "type": "string"
+          },
+          "secured_amount": {
+            "default": "0",
+            "description": "The part of the amount that a lien or bond still secures. This ledger keeps none.",
+            "pattern": "^(0|[1-9][0-9]{0,19})$",
+            "title": "Secured Amount",
+            "type": "string"
+          }
+        },
+        "required": [
+          "account_ref",
+          "amount"
+        ],
+        "title": "LedgerOpenClaim",
+        "type": "object"
+      },
       "LedgerOperationStatusResponse": {
         "additionalProperties": false,
         "description": "Operation lookup response for ``GET /wwap/v1/operations/{operation_id}`` (spec p.101).",
@@ -847,6 +964,19 @@
               }
             ],
             "title": "Checkpoint Seq"
+          },
+          "fault_cost": {
+            "anyOf": [
+              {
+                "pattern": "^(0|[1-9][0-9]{0,19})$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "As in the answer to the operation: what an admitted fault has cost the payee.",
+            "title": "Fault Cost"
           },
           "inclusion_proof": {
             "anyOf": [

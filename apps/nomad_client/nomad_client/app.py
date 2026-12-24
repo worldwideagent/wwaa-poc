@@ -128,6 +128,7 @@ def create_app(
             "attached_node": attached_node,
         }
         base_context.update(context)
+        base_context["notices"] = getattr(node_port, "notices", [])
         html = jinja_env.get_template(template_name).render(**base_context)
         response = HTMLResponse(content=html, status_code=status_code)
         if created:
@@ -284,6 +285,7 @@ def create_app(
                 "operations": node_port.list_operations(),
                 "events": feed.events,
                 "next_cursor": feed.next_cursor,
+                "has_more": feed.has_more,
                 "stream_complete": feed.stream_complete,
                 "reconcile_notice": None,
             },
@@ -300,6 +302,7 @@ def create_app(
         html = jinja_env.get_template("partials/event_feed.html").render(
             events=all_feed.events,
             next_cursor=all_feed.next_cursor,
+            has_more=all_feed.has_more,
             stream_complete=all_feed.stream_complete,
         )
         return HTMLResponse(
@@ -329,6 +332,7 @@ def create_app(
                 "operations": node_port.list_operations(),
                 "events": feed.events,
                 "next_cursor": feed.next_cursor,
+                "has_more": feed.has_more,
                 "stream_complete": feed.stream_complete,
                 "reconcile_notice": f"Operation {op.operation_id} reconciled: {op.stage} ({op.summary})",
             },

@@ -37,7 +37,7 @@ from tests.stubnode import act1, build_act1_provider_stub_node, build_act1_stub_
 _NODE = "http://sam-node:7100"
 _HOST = "http://alex-node:7100"
 _OFFER = "advert-offer-alex"
-_LOCKED = "500.391598 KNC"
+_LOCKED = "500.402792 KNC"
 _LIMIT = "600.000000 KNC"
 
 

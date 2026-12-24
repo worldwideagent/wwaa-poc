@@ -10,10 +10,8 @@ from typing import Any
 import httpx
 import pytest
 from wwaa_core.actions import ActionKind
-from wwaa_core.canonical import dumps
-from wwaa_core.dst import FIXTURE_ASSET_ID, digest, digest_text
+from wwaa_core.dst import FIXTURE_ASSET_ID
 from wwaa_core.errors import Decision, ReasonCode, Stage
-from wwaa_core.types import validate
 from wwaa_services.agent_node.api_contract import (
     AppSchemaRegisterRequest,
     AppTermsObject,
@@ -374,32 +372,7 @@ def test_stage3_attack43_policy_epoch_bump_rejects_old_envelope_and_settles_prio
         )
 
         # 3. Bump Sam's policy epoch from 1 -> 2 via cold-root approval!
-        sam_status = cluster.ledger_backend.get_account_status("sam")
-        new_keyset = copy.deepcopy(sam_status.keyset)
-        new_keyset["policy_epoch"] = "2"
-        from wwaa_core.types import record_digest
-
-        new_kset_commit = digest_text(record_digest("keyset", new_keyset))
-        new_policy_root = digest_text(
-            digest("wwaa-poc/v1/genesis.policy_root", dumps({"account_id": "sam", "policy_epoch": "2"}))
-        )
-        pol_update_body = validate(
-            "auth.policy_update",
-            {
-                "schema": "wwaa-poc/auth.policy_update/1",
-                "account_id": "sam",
-                "expected_policy_epoch": "1",
-                "policy_epoch": "2",
-                "keyset_commitment": new_kset_commit,
-                "active_policy_root": new_policy_root,
-                "predecessor_update_digest": sam_status.policy_state["predecessor_update_digest"],
-            },
-        )
-        handoff = cluster.sam.engine.approvals.create_policy_update_request(
-            kind="EPOCH_BUMP",
-            policy_update_body=pol_update_body,
-            expires_at="168",
-        )
+        handoff = cluster.sam.engine.approvals.request_key_change()
         ack = cluster.approve_on_console(cluster.sam, handoff.approval_request_digest)
         assert ack.outcome == "APPROVED"
         assert cluster.ledger_backend.get_account_status("sam").policy_state["policy_epoch"] == "2"

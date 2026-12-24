@@ -60,12 +60,13 @@
             <input type="hidden" name="operation_id" value="{{ item.operation_id }}">
             <input type="hidden" name="previous_generation" value="{{ item.generation }}">
             <input type="hidden" name="target" value="B">
+            <input type="hidden" name="request_id" value="{{ request_id }}">
             <label class="confirm-stay"><input type="checkbox" name="confirm_need" value="true" required>
               I still need one stay and want to reserve it with host B.</label>
-            <button name="action" value="PREPARE">Reserve 8 credits for host B</button>
+            <button name="action" value="PREPARE">Reserve {{ item.replacement_price or 8 }} credits for host B</button>
           </form>
         {% else %}
-          <p>Host B requires 8 available test credits.</p>
+          <p>Host B requires {{ item.replacement_price or 8 }} available test credits.</p>
         {% endif %}
       {% endif %}
       <p><a href="/stays/closure/{{ item.operation_id }}/evidence">Download signed owner records</a></p>
@@ -74,6 +75,7 @@
     <section class="card"><form method="post" action="/stays/closure">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <input type="hidden" name="target" value="A">
+      <input type="hidden" name="request_id" value="{{ request_id }}">
       <button name="action" value="PREPARE">Reserve 8 credits for host A</button>
     </form></section>
   {% endfor %}

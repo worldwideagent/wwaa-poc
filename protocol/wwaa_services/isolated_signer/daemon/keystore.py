@@ -45,6 +45,7 @@ ROLE_FILENAMES: dict[KeyRole, str] = {
 }
 
 PENDING_DELEGATE_FILENAME = "delegate_pending.key"
+EARLIER_DELEGATE_FILENAME = "delegate_pending-{}.key"
 STATE_FILENAME = "state.json"
 
 
@@ -349,6 +350,11 @@ class SignerKeyStore:
                 pending_path, KeyRole.DELEGATE, ROLE_SUITES[KeyRole.DELEGATE]
             )
 
+        self.earlier_delegates = [
+            _load_key(path, KeyRole.DELEGATE, ROLE_SUITES[KeyRole.DELEGATE])
+            for path in sorted(self.keys_dir.glob(EARLIER_DELEGATE_FILENAME.format("*")))
+        ]
+
         self.state_path = self.keys_dir / STATE_FILENAME
         self.state = self._load_or_init_state(initial_epoch, pinned_cold_root)
         self.export_public_keys()
@@ -447,7 +453,16 @@ class SignerKeyStore:
         return self.keys[role]
 
     def prepare_rotation(self) -> StoredKey:
-        """Generate and durably stage a new 128f delegate key without activating it."""
+        """Generate and durably stage a new 128f delegate key without activating it.
+
+        A key that was staged before remains. The owner may have signed an update that names it,
+        and the ledger can still finalize that update. Without the key nobody could then act for
+        the account.
+        """
+        if self.pending_delegate is not None:
+            earlier = self.pending_delegate
+            _save_key(self.keys_dir / EARLIER_DELEGATE_FILENAME.format(earlier.key_id[-16:]), earlier)
+            self.earlier_delegates.append(earlier)
         new_key = _generate_role_key(KeyRole.DELEGATE)
         _save_key(self.keys_dir / PENDING_DELEGATE_FILENAME, new_key)
         self.pending_delegate = new_key
@@ -455,21 +470,43 @@ class SignerKeyStore:
         self.save_state()
         return new_key
 
-    def activate_pending_delegate(self) -> StoredKey:
-        """Promote the staged delegate key to active and erase the staged file."""
-        if self.pending_delegate is None:
-            raise LookupError("no pending delegate key prepared for rotation")
-        promoted = self.pending_delegate
-        _save_key(self.keys_dir / ROLE_FILENAMES[KeyRole.DELEGATE], promoted)
-        pending_path = self.keys_dir / PENDING_DELEGATE_FILENAME
-        if pending_path.exists():
-            os.unlink(pending_path)
-        self.keys[KeyRole.DELEGATE] = promoted
-        self.pending_delegate = None
-        self.state.pending_delegate_key_id = None
+    def advance_policy(
+        self,
+        *,
+        policy_epoch: int,
+        update_digest: str,
+        active_policy_root: str | None = None,
+        activate_key_id: str | None = None,
+    ) -> StoredKey:
+        """Enter a new policy epoch and return the delegate key that is active in it.
+
+        With ``activate_key_id`` that staged key takes the place of the old one. The epoch is
+        saved after the key and before the staged files are erased. So after a crash the same
+        update can be applied once more, or the epoch shows that it already was.
+        """
+        promoted = None if activate_key_id is None else self.staged_delegates()[activate_key_id]
+        if promoted is not None:
+            _save_key(self.keys_dir / ROLE_FILENAMES[KeyRole.DELEGATE], promoted)
+            self.keys[KeyRole.DELEGATE] = promoted
+            self.pending_delegate, self.earlier_delegates = None, []
+            self.state.pending_delegate_key_id = None
+        self.state.policy_epoch = policy_epoch
+        self.state.last_policy_update_digest = update_digest
+        if active_policy_root is not None:
+            self.state.active_policy_root = active_policy_root
         self.save_state()
-        self.export_public_keys()
-        return promoted
+        if promoted is not None:
+            # No update of the epoch before can be finalized any more, so no other staged key is needed.
+            for path in self.keys_dir.glob(EARLIER_DELEGATE_FILENAME.format("*")):
+                path.unlink(missing_ok=True)
+            (self.keys_dir / PENDING_DELEGATE_FILENAME).unlink(missing_ok=True)
+            self.export_public_keys()
+        return self.keys[KeyRole.DELEGATE]
+
+    def staged_delegates(self) -> dict[str, StoredKey]:
+        """Return every prepared delegate key that is not active yet, by key id."""
+        newest = [] if self.pending_delegate is None else [self.pending_delegate]
+        return {key.key_id: key for key in [*self.earlier_delegates, *newest]}
 
     def export_public_keys(self) -> None:
         """Write public-only key records to ``pub_dir`` when configured."""
@@ -487,6 +524,7 @@ class SignerKeyStore:
 
 
 __all__ = [
+    "EARLIER_DELEGATE_FILENAME",
     "PENDING_DELEGATE_FILENAME",
     "ROLE_FILENAMES",
     "ROLE_SUITES",

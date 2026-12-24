@@ -20,6 +20,7 @@ class Prepare(BaseModel):
     previous_generation: int | None = Field(default=None, ge=1)
     confirm_need: bool = False
     target: Literal["A", "B", "C"]
+    request_id: str | None = Field(default=None, min_length=1, max_length=128)
 
 
 class Request(BaseModel):
@@ -44,7 +45,10 @@ def create_service(owner: LocalCommerce, token: str) -> FastAPI:
 
     @api.exception_handler(Conflict)
     def rejected(_request, exc):
-        return JSONResponse({"detail": str(exc)}, status_code=409)
+        body = {"detail": str(exc)}
+        if exc.operation_id is not None:
+            body["operation_id"] = exc.operation_id
+        return JSONResponse(body, status_code=409)
 
     @api.get(root)
     def timeline():
@@ -54,7 +58,7 @@ def create_service(owner: LocalCommerce, token: str) -> FastAPI:
     def prepare(request: Prepare):
         return {"operation_id": owner.prepare(
             request.target, previous=request.previous, previous_generation=request.previous_generation,
-            confirm_need=request.confirm_need,
+            confirm_need=request.confirm_need, request_id=request.request_id,
         )}
 
     @api.get(root + "/{op}/status")

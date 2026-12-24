@@ -31,11 +31,19 @@ UNUSED = "FENCED_UNUSED"
 FINAL = "EFFECT_FINAL"
 REVERSED = "EFFECT_REVERSED"
 PENDING = "PENDING"
+REPLACEMENT_PRICE = 8
 Record = dict[str, Any]
 
 
 class Conflict(ValueError):
-    """Reject a transition without changing an existing reservation."""
+    """Reject a transition without changing an existing reservation.
+
+    ``operation_id`` names the operation that stands in the way, when there is one.
+    """
+
+    def __init__(self, message: str, *, operation_id: str | None = None) -> None:
+        super().__init__(message)
+        self.operation_id = operation_id
 
 
 def _digest(obj: Any) -> str:
@@ -86,6 +94,14 @@ CREATE TABLE IF NOT EXISTS commands (
 """
 
 
+_PREPARATIONS = """
+CREATE TABLE IF NOT EXISTS preparations (
+    request_id TEXT PRIMARY KEY, request_digest TEXT NOT NULL,
+    op TEXT NOT NULL UNIQUE REFERENCES operations
+)
+"""
+
+
 def _now(sample: int | None) -> int:
     # Calls from the listener sample the clock *after* taking the writer lock.
     return int(time.time()) if sample is None else sample
@@ -115,6 +131,7 @@ class LocalCommerce:
                 db.execute("INSERT INTO witness.head VALUES (1,?)", (stamp,))
             # Existing v5.6 journals keep their signed decisions unchanged.
             db.execute(_COMMANDS)
+            db.execute(_PREPARATIONS)
             authority = db.execute("SELECT * FROM authority").fetchone()
             self._key = Ed25519PrivateKey.from_private_bytes(authority["signer"])
             self.public_key = base64.b64encode(self._key.public_key().public_bytes_raw()).decode()
@@ -208,23 +225,43 @@ class LocalCommerce:
 
     def prepare(
         self, target: str, now: int | None = None, *, previous: str | None = None,
-        previous_generation: int | None = None, confirm_need: bool = False, units: int = 8,
+        previous_generation: int | None = None, confirm_need: bool = False, units: int = REPLACEMENT_PRICE,
+        request_id: str | None = None,
     ) -> str:
-        """Reserve and sign an independent instruction, never dispatch it."""
+        """Reserve and sign an independent instruction, never dispatch it.
+
+        The same ``request_id`` with the same request returns the operation that
+        the first call created. With a different request it is a ``Conflict``.
+        """
         if target not in ("A", "B", "C") or type(units) is not int or not 0 <= units <= self.budget:
             raise Conflict("Invalid offer")
+        if request_id is not None and (
+            not isinstance(request_id, str) or not request_id.strip() or len(request_id) > 128
+        ):
+            raise Conflict("Invalid command identifier")
+        request_digest = _digest({
+            "target": target, "previous": previous, "previous_generation": previous_generation,
+            "confirm_need": confirm_need, "units": units,
+        })
         with self.transaction() as db:
             now = _now(now)
+            made = db.execute("SELECT * FROM preparations WHERE request_id=?", (request_id,)).fetchone()
+            if made:
+                if made["request_digest"] != request_digest:
+                    raise Conflict(
+                        "Command identifier already bound to a different request", operation_id=made["op"]
+                    )
+                return made["op"]
             head = db.execute("SELECT * FROM operations ORDER BY generation DESC LIMIT 1").fetchone()
             if (head["op"] if head else None) != previous:
-                raise Conflict("Choice already advanced")
+                raise Conflict("Choice already advanced", operation_id=head["op"] if head else None)
             if head:
                 if type(previous_generation) is not int or previous_generation != head["generation"]:
                     raise Conflict("Expected choice generation required")
                 if confirm_need is not True:
                     raise Conflict("Confirm the remaining need before replacing")
                 if not self._view(db, self._current(db, head["op"]), now)["closed"]:
-                    raise Conflict("Existing operation still excludes replacement")
+                    raise Conflict("Existing operation still excludes replacement", operation_id=head["op"])
             elif previous_generation is not None or confirm_need:
                 raise Conflict("Initial reservation cannot replace a choice")
             available, retained = self._funding(db)
@@ -263,6 +300,8 @@ class LocalCommerce:
                 ),
             )
             db.execute("INSERT INTO journal VALUES (?, 'RESERVE', ?)", (op, units))
+            if request_id is not None:
+                db.execute("INSERT INTO preparations VALUES (?,?,?)", (request_id, request_digest, op))
             return op
 
     def _receipt_body(self, row: sqlite3.Row, role: str, decision: Record) -> Record:
@@ -390,7 +429,8 @@ class LocalCommerce:
             "recovery": state,
             "executable": state == "UNRESOLVED" and now < row["expires"],
             "held_for_review": retained,
-            "replacement_funded": state == "OK" and available >= 8,
+            "replacement_funded": state == "OK" and available >= REPLACEMENT_PRICE,
+            "replacement_price": REPLACEMENT_PRICE,
             "review_evidence": [
                 json.loads(r[0]) for r in db.execute("SELECT evidence FROM review WHERE op=? ORDER BY evidence", (op,))
             ],

@@ -23,7 +23,6 @@ class Frame:
     books: Books
     supplement: Mapping[str, Any]
     principal_id: str = ""
-    legacy_freeze_pair: bool = False
 
 
 _FRAME: ContextVar[Frame] = ContextVar("wwaa_ledger_apply_frame")

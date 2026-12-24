@@ -34,6 +34,7 @@ from wwaa_core.broker.effects import (
     EffectSpec,
     EffectValue,
     ProposedEffect,
+    admitted_fault_cost,
     build_deterministic_effect,
     effect_spec_for,
     expected_audience_rule,
@@ -47,6 +48,11 @@ from wwaa_core.broker.gate import (
     GateSnapshot,
     evaluate,
     protocol_terms_amounts,
+)
+from wwaa_core.broker.owner_approval import (
+    OwnerActionApproval,
+    action_approval_record,
+    check_action_approval,
 )
 from wwaa_core.broker.stateless import recheck_gated_send, recheck_stateless
 
@@ -66,13 +72,17 @@ __all__ = [
     "EffectValue",
     "GateEvaluation",
     "GateSnapshot",
+    "OwnerActionApproval",
     "PinnedTermsEntry",
     "ProposedEffect",
     "RightsGrant",
     "SignerKeyRecord",
     "StatelessSignRequest",
+    "action_approval_record",
     "action_intent_digest_with_effect",
+    "admitted_fault_cost",
     "build_deterministic_effect",
+    "check_action_approval",
     "confirm",
     "effect_spec_for",
     "evaluate",

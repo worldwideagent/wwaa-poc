@@ -1,6 +1,6 @@
 # Protocol / application boundaries
 
-The [WWAA v5.6 draft](docs/design/MIGRATION-5.6.md) separates model-facing code,
+The [WWAA v5.6.2 draft](docs/design/MIGRATION-5.6.md) separates model-facing code,
 brokers and keys and requires checks on proposals before signing (CLI-001 and
 CLI-003, p.381). The PoC keeps application terms opaque to the protocol. An
 application still needs to understand their critical semantics before acceptance

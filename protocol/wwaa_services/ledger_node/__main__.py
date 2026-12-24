@@ -16,7 +16,9 @@ import sys
 from collections.abc import Sequence
 
 import uvicorn
+from wwaa_ledger.journal import JournalError
 
+from wwaa_services.bootstrap.genesis import GenesisError
 from wwaa_services.ledger_node.config import (
     parse_validator_urls,
     sequencer_config_from_env,
@@ -144,10 +146,14 @@ def _run_validator(args: argparse.Namespace) -> int:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = _build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
-    if args.role == "sequencer":
-        return _run_sequencer(args)
-    if args.role == "validator":
-        return _run_validator(args)
+    try:
+        if args.role == "sequencer":
+            return _run_sequencer(args)
+        if args.role == "validator":
+            return _run_validator(args)
+    except (GenesisError, JournalError) as exc:
+        sys.stderr.write(f"ledger_node {args.role} cannot run: {exc}\n")
+        return 2
     parser.error(f"unknown role {args.role!r}")
     return 2
 

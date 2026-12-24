@@ -1,11 +1,12 @@
 {
   "act1": {
-    "liens_total": 391906,
-    "locked_total": 500391598,
-    "payer_net_cost": 400179054,
+    "liens_total": 403119,
+    "locked_total": 500402792,
+    "payer_net_cost": 400179059,
     "primary": {
       "bond_release": 313418,
       "carry": 313278,
+      "claim_window": 0,
       "hold_decay": 134292,
       "hold_live": 400178986,
       "lien": 313524,
@@ -19,16 +20,17 @@
       "time_limit": 168
     },
     "secondary": {
-      "bond_release": 78346,
-      "carry": 78320,
-      "hold_decay": 44762,
-      "hold_live": 100033558,
-      "lien": 78382,
-      "lien_decay": 36,
-      "lien_live": 78346,
-      "locked": 100078320,
+      "bond_release": 89554,
+      "carry": 89514,
+      "claim_window": 24,
+      "hold_decay": 44767,
+      "hold_live": 100044747,
+      "lien": 89595,
+      "lien_decay": 41,
+      "lien_live": 89554,
+      "locked": 100089514,
       "payee_amount": 0,
-      "payer_returned": 100033558,
+      "payer_returned": 100044747,
       "principal": 100000000,
       "terminal_epoch": 96,
       "time_limit": 168
@@ -38,6 +40,7 @@
     "base_payee_amount": 400000000,
     "bond_release": 321254,
     "carry": 321110,
+    "claim_window": 0,
     "commons_gross": 200000,
     "commons_net": 62350,
     "commons_offset": 137650,
@@ -82,9 +85,24 @@
   },
   "alpha_q": 18446658111251684873,
   "asset_id": "knc:fixture:wwaa-poc",
+  "attack4": {
+    "bond_release": 78346,
+    "carry": 78320,
+    "claim_window": 0,
+    "hold_decay": 44762,
+    "hold_live": 100033558,
+    "lien": 78382,
+    "lien_decay": 36,
+    "lien_live": 78346,
+    "locked": 100078320,
+    "principal": 100000000,
+    "terminal_epoch": 96,
+    "time_limit": 168
+  },
   "attack5": {
     "bond_release": 67337835,
     "carry": 67330305,
+    "claim_window": 0,
     "control_pair_loss": 66657639,
     "hold_decay": 66211832,
     "hold_live": 10001118473,
@@ -112,11 +130,286 @@
     "1416": 18325421670416631457,
     "1440": 18323372250056308093,
     "168": 18432307998787561114,
+    "192": 18430246624813206740,
     "24": 18444681085279257273,
     "48": 18442618327562916924,
     "72": 18440555800534728710,
     "80": 18439868342784907283,
     "8760": 17708874310761162108,
     "96": 18438493504168893665
+  },
+  "rule_checks": {
+    "at_limit": {
+      "act1_primary": {
+        "carry": 313278,
+        "claim_window": 0,
+        "hold_live": 400000000,
+        "hold_live_one_unit_less_locked": 399999999,
+        "lien_live": 313278,
+        "principal": 400000000,
+        "time_limit": 168
+      },
+      "act1_secondary": {
+        "carry": 89514,
+        "claim_window": 24,
+        "hold_live": 100000001,
+        "hold_live_one_unit_less_locked": 100000000,
+        "lien_live": 89514,
+        "principal": 100000000,
+        "time_limit": 168
+      },
+      "act2": {
+        "carry": 321110,
+        "claim_window": 0,
+        "hold_live": 410000000,
+        "hold_live_one_unit_less_locked": 409999999,
+        "lien_live": 321110,
+        "principal": 410000000,
+        "time_limit": 168
+      },
+      "attack5": {
+        "carry": 67330305,
+        "claim_window": 0,
+        "hold_live": 10000000000,
+        "hold_live_one_unit_less_locked": 9999999999,
+        "lien_live": 67330305,
+        "principal": 10000000000,
+        "time_limit": 1440
+      }
+    },
+    "bond_cover": {
+      "epoch": 96,
+      "first_loss_claim": 100000000,
+      "first_loss_paid": 100000000,
+      "free_cover": 149529971,
+      "open_liens": 403119,
+      "posted": 150000000,
+      "posted_live": 149932910,
+      "second_loss_claim": 400000000,
+      "second_loss_paid": 149529971,
+      "second_loss_shortfall": 250470029
+    },
+    "breach_after_slice": {
+      "bond_release": 117521,
+      "hold_live": 350100665,
+      "paid_by_lien": 195827,
+      "payer_refund": 350296492,
+      "principal": 400000000,
+      "reference_after_slice": 350296492,
+      "refund_epoch": 120,
+      "slice": 50000000,
+      "slice_epoch": 72,
+      "time_limit": 168
+    },
+    "fee_offset_boundary": {
+      "commons_gross": 200000,
+      "first_zero": {
+        "commons_net": 0,
+        "epoch": 105,
+        "hold_decay": 200723,
+        "payer_rebate": 320387
+      },
+      "last_positive": {
+        "commons_net": 1188,
+        "epoch": 104,
+        "hold_decay": 198812,
+        "payer_rebate": 321110
+      },
+      "principal": 410000000,
+      "time_limit": 168
+    },
+    "nested_split": {
+      "clearing": 300,
+      "first_forwarded": 630,
+      "first_retained": 1890,
+      "publisher": 10500,
+      "second": 1680,
+      "total": 15000,
+      "upstream_pool": 4200
+    },
+    "proven_fault": {
+      "after_the_limit": {
+        "bond_release": 55949,
+        "claim_window": 24,
+        "epoch": 180,
+        "paid_by_lien": 33570,
+        "payer_amount": 40035806,
+        "payer_returned_at_limit": 60006711,
+        "principal": 100000000,
+        "slice": 40000000,
+        "slice_live": 40002236,
+        "slice_reference": 40035806,
+        "time_limit": 168
+      },
+      "before_remainder": {
+        "bond_release": 100738,
+        "lien_left": 296632,
+        "locked": 400313278,
+        "paid_by_lien": 16786,
+        "payer_amount": 50016786,
+        "payer_refund": 350296492,
+        "payer_total": 400313278,
+        "principal": 400000000,
+        "refund_epoch": 120,
+        "slice": 50000000,
+        "slice_epoch": 72,
+        "time_limit": 168
+      },
+      "late_lien_below_shortfall": {
+        "bond_release": 0,
+        "due_from_lien": 33551,
+        "epoch": 72,
+        "hold_live": 99977634,
+        "lien_live": 11183,
+        "paid_by_lien": 11183,
+        "payee_amount": 0,
+        "payee_award": 0,
+        "payee_open": 0,
+        "payer_amount": 99988817,
+        "payer_award": 100000000,
+        "payer_open": 22368,
+        "payer_shortfall": 22366,
+        "principal": 100000000,
+        "time_limit": 24
+      },
+      "late_lien_covers_shortfall": {
+        "bond_release": 0,
+        "due_from_lien": 22369,
+        "epoch": 48,
+        "hold_live": 99988816,
+        "lien_live": 11184,
+        "paid_by_lien": 11184,
+        "payee_amount": 0,
+        "payee_award": 0,
+        "payee_open": 0,
+        "payer_amount": 100000000,
+        "payer_award": 100000000,
+        "payer_open": 11185,
+        "payer_shortfall": 11184,
+        "principal": 100000000,
+        "time_limit": 24
+      },
+      "late_shared": {
+        "bond_release": 2236,
+        "due_from_lien": 8948,
+        "epoch": 48,
+        "hold_live": 99988816,
+        "lien_live": 11184,
+        "paid_by_lien": 8948,
+        "payee_amount": 59993290,
+        "payee_award": 60000000,
+        "payee_open": 6710,
+        "payer_amount": 40004474,
+        "payer_award": 40000000,
+        "payer_open": 0,
+        "payer_shortfall": 4474,
+        "principal": 100000000,
+        "time_limit": 24
+      },
+      "nothing_to_payer": {
+        "bond_release": 313418,
+        "due_from_lien": 0,
+        "epoch": 72,
+        "hold_live": 400178986,
+        "lien_live": 313418,
+        "paid_by_lien": 0,
+        "payee_amount": 400000000,
+        "payee_award": 400000000,
+        "payee_open": 0,
+        "payer_amount": 178986,
+        "payer_award": 0,
+        "payer_open": 0,
+        "payer_shortfall": 0,
+        "principal": 400000000,
+        "time_limit": 168
+      },
+      "shared": {
+        "bond_release": 279845,
+        "due_from_lien": 33573,
+        "epoch": 72,
+        "hold_live": 400178986,
+        "lien_live": 313418,
+        "paid_by_lien": 33573,
+        "payee_amount": 300000000,
+        "payee_award": 300000000,
+        "payee_open": 0,
+        "payer_amount": 100212559,
+        "payer_award": 100000000,
+        "payer_open": 0,
+        "payer_shortfall": 0,
+        "principal": 400000000,
+        "time_limit": 168
+      },
+      "whole_to_payer": {
+        "bond_release": 179126,
+        "due_from_lien": 134292,
+        "epoch": 72,
+        "hold_live": 400178986,
+        "lien_live": 313418,
+        "paid_by_lien": 134292,
+        "payee_amount": 0,
+        "payee_award": 0,
+        "payee_open": 0,
+        "payer_amount": 400313278,
+        "payer_award": 400000000,
+        "payer_open": 0,
+        "payer_shortfall": 0,
+        "principal": 400000000,
+        "time_limit": 168
+      }
+    },
+    "slice_awarded_to_payee": {
+      "epoch": 80,
+      "payee_amount": 50000000,
+      "payer_amount": 177115
+    },
+    "slice_closed_late": {
+      "breached": {
+        "payee_award": 60000000,
+        "payee_open": 6710,
+        "payee_paid": 59993290,
+        "payer_award": 40000000,
+        "payer_open": 4474,
+        "payer_paid": 39995526
+      },
+      "epoch": 48,
+      "hold_live": 99988816,
+      "principal": 100000000,
+      "time_limit": 24,
+      "with_fee": {
+        "commons_gross": 200000,
+        "commons_net": 177631,
+        "payee_awards": [
+          90000000,
+          9800000
+        ],
+        "payer_amount": 11185
+      }
+    },
+    "slice_through_window": {
+      "claim_window": 24,
+      "hold_live_at_limit": 100011185,
+      "payee_amount": 40000000,
+      "payer_rest": 0,
+      "payer_returned_at_limit": 60006711,
+      "principal": 100000000,
+      "slice": 40000000,
+      "slice_booked": 40004474,
+      "slice_live_at_end": 40000000,
+      "time_limit": 168
+    },
+    "uneven_split": {
+      "shares": [
+        7000001,
+        2800000,
+        200000
+      ],
+      "total": 10000001,
+      "weights": [
+        70,
+        28,
+        2
+      ]
+    }
   }
 }

@@ -633,7 +633,7 @@ def build_act1_terms(genesis: Genesis, golden: dict[str, Any]) -> tuple[dict[str
                     "release_rule_digest": rule_release,
                     "max_hold_epochs": str(secondary["time_limit"]),
                     "default_action": "release",
-                    "claim_window_epochs": "96",
+                    "claim_window_epochs": str(secondary["claim_window"]),
                 },
             ],
             "completion_predicate_digest": digest_text(digest("wwaa-poc/v1/terms", b"pred-act1")),

@@ -1,0 +1,10 @@
+{
+  "sdk": {
+    "revision": "21efdfcf00b59dc00aa3a50173e64051cf3590e8",
+    "version": "5.6.2"
+  },
+  "specification": {
+    "v5.6": "af4baeabf8513842edb4bbfb9ea3acb21a863a7b",
+    "v5.6.2": "a6e9373dbdadba383ea21aafdfb647f85a77ea82"
+  }
+}

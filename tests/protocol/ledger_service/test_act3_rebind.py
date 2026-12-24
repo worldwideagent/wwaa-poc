@@ -39,34 +39,33 @@ def _hash(kind: str, body: Any) -> str:
     return digest_text(digest(tag_for(kind), dumps(body)))
 
 
-def _legacy_freeze_digest(seq: Any, env: dict[str, Any]) -> str:
-    """Re-execute an old-style sealed freeze, including its exact two postings."""
+def _assert_freeze_with_postings_is_refused(seq: Any, env: dict[str, Any]) -> None:
+    """A proposal that seals a freeze with a balanced pair of postings, as old blocks did, is refused."""
     plan = verify_and_plan_envelope(
         env, genesis=seq.genesis, journal=seq._journal, meta=seq._meta.clone(),
     )
     tx, = plan.transactions
-    for valid in (False, True):
-        postings = [
-            {
-                "schema": "wwaa-poc/ledger.posting/1", "ordinal": str(i), "direction": direction,
-                "amount": tx.payload["amount"] if valid else "1", "account_ref": tx.payload["hold_account"],
-                "asset_id": tx.payload["asset_id"], "exponent": tx.payload["exponent"],
-            }
-            for i, direction in enumerate(("DEBIT", "CREDIT"))
-        ]
-        wire = {**tx.tx_header, "postings": postings}
+    postings = [
+        {
+            "schema": "wwaa-poc/ledger.posting/1", "ordinal": str(i), "direction": direction,
+            "amount": tx.payload["amount"], "account_ref": tx.payload["hold_account"],
+            "asset_id": tx.payload["asset_id"], "exponent": tx.payload["exponent"],
+        }
+        for i, direction in enumerate(("DEBIT", "CREDIT"))
+    ]
+
+    def replay(wire: dict[str, Any]) -> list[dict[str, Any]]:
         with closing(clone_journal_in_memory(seq._journal)) as replica:
-            try:
-                applied = execute_verified_envelopes(
-                    genesis=seq.genesis, journal=replica, meta=seq._meta.clone(), envelopes=[env],
-                    proposed_txs=[wire], checkpoint_anchor=seq.get_latest_checkpoint().body_digest,
-                )
-            except TranslationRejected as exc:
-                assert not valid and exc.reason == ReasonCode.PAYLOAD_DIGEST_MISMATCH
-            else:
-                assert valid and applied == [wire]
-                return replica.operation(wire["tx_id"]).body_digest
-    raise AssertionError("valid legacy freeze rejected")
+            return execute_verified_envelopes(
+                genesis=seq.genesis, journal=replica, meta=seq._meta.clone(), envelopes=[env],
+                proposed_txs=[wire], checkpoint_anchor=seq.get_latest_checkpoint().body_digest,
+            )
+
+    plain = {**tx.tx_header, "postings": []}
+    assert replay(plain) == [plain]
+    with pytest.raises(TranslationRejected) as refused:
+        replay({**plain, "postings": postings})
+    assert refused.value.reason == ReasonCode.PAYLOAD_DIGEST_MISMATCH
 
 
 def test_act3_rebind_and_resolve_frozen_hold(crypto_rig: SessionCryptoRig, golden: dict[str, Any]) -> None:
@@ -132,11 +131,10 @@ def test_act3_rebind_and_resolve_frozen_hold(crypto_rig: SessionCryptoRig, golde
         wrong_party = {**intent, "respondent_authority_id": "maya"}
         submit("other", signed("other", "dispute.case_intent", wrong_party), ReasonCode.PRINCIPAL_MISMATCH)
         freeze_env = signed("freeze", "dispute.case_intent", intent)
-        legacy_digest = _legacy_freeze_digest(seq, freeze_env)
+        _assert_freeze_with_postings_is_refused(seq, freeze_env)
         submit("freeze", freeze_env)
         freeze, = client.get_ledger_journal(op=LedgerOp.HOLD_FREEZE_SLICE).entries
         assert freeze.transaction["postings"] == []
-        assert seq._journal.operation(freeze.transaction["tx_id"]).body_digest == legacy_digest
         hold = client.get_ledger_hold(hold_id)
         assert hold.state == "FROZEN" and hold.frozen_slices[0].amount == str(g["frozen_slice"])
         assert (hold.booked, hold.ref_epoch, hold.live_amount) == (str(g["locked"]), "0", str(g["live_at_freeze"]))

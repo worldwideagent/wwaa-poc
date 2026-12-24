@@ -359,7 +359,8 @@
                   "OPEN",
                   "FROZEN",
                   "SETTLED",
-                  "RELEASED"
+                  "RELEASED",
+                  "COVERAGE_BREACH"
                 ],
                 "type": "string"
               }

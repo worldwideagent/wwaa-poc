@@ -567,7 +567,7 @@ def test_receipt_final_only_when_every_hold_is_terminal() -> None:
         assert released_at < receipt_at
         released_event = payer_events[released_at]
         assert released_event.payload["returned"] == act1.ACT1_SECONDARY_RETURNED
-        assert released_event.payload["returned_display"] == "100.033558 KNC"
+        assert released_event.payload["returned_display"] == "100.044747 KNC"
         assert released_event.payload["hold_id"] == act1.ACT1_HOLD_SECONDARY_ID
         assert "bond_lien_released" not in released_event.payload
         assert released_event.verification.sender_authority_id == "ledger-sequencer"

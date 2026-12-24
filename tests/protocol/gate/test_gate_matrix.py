@@ -71,7 +71,7 @@ def _valid_allow_case(kr: GateKeyRing) -> tuple[dict[str, Any], GateSnapshot]:
             term_cid: PinnedTermsEntry(
                 terms=terms,
                 expires_at=200,
-                carry_amount=391_598,
+                carry_amount=402_792,
                 payee_account_id="acct-provider",
             )
         },
@@ -428,7 +428,7 @@ def _term_amount_mismatch(kr: GateKeyRing) -> tuple[dict[str, Any], GateSnapshot
     draft = make_draft(action_kind=ActionKind.PAY_HOLD.value, term_cid=term_cid)
     snap = make_snapshot(
         kr,
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200, carry_amount=391_598)},
+        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200, carry_amount=402_792)},
         proposed_amount=999_000_000,
     )
     return draft, snap
@@ -446,7 +446,7 @@ def _budget_exceeded(kr: GateKeyRing) -> tuple[dict[str, Any], GateSnapshot]:
     snap = make_snapshot(
         kr,
         budget_ledger=ledger,
-        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200, carry_amount=391_598)},
+        pinned_terms={term_cid: PinnedTermsEntry(terms=terms, expires_at=200, carry_amount=402_792)},
     )
     return draft, snap
 

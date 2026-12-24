@@ -6,6 +6,7 @@ import copy
 
 import httpx
 import pytest
+from pydantic import ValidationError, create_model
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, FIXTURE_ASSET_ID
 from wwaa_core.errors import ReasonCode, Stage
 from wwaa_core.mandates.models import AccountStateSnapshot, PolicyWatermark
@@ -687,3 +688,19 @@ def test_ledger_hold_response_bond_lien_released_is_optional_integer_string() ->
     with pytest.raises(ValidationError) as exc_info:
         LedgerHoldResponse.model_validate({**payload, "bond_lien_released": "1.5"})
     assert any(err["loc"] == ("bond_lien_released",) for err in exc_info.value.errors())
+
+
+def test_a_reader_from_before_the_payers_part_refuses_the_page_by_its_name() -> None:
+    """A node that does not know ``payer_amount`` must stop there and not name a wrong cost."""
+    known = {name: field for name, field in JournalEntryView.model_fields.items() if name != "payer_amount"}
+    older = create_model(
+        "OlderEntryView", __base__=JournalEntryView.__base__, **{n: (f.annotation, f) for n, f in known.items()}
+    )
+    entry = JournalEntryView(
+        seq="1", checkpoint_seq="1", recorded_epoch="0", transaction=example_for("ledger.transaction"), payer_amount="5"
+    ).model_dump(mode="json")
+    with pytest.raises(ValidationError, match=r"payer_amount\n  Extra inputs are not permitted"):
+        older.model_validate(entry)
+    del entry["payer_amount"]
+    assert older.model_validate(entry).seq == "1"
+    assert JournalEntryView.model_validate(entry).payer_amount is None

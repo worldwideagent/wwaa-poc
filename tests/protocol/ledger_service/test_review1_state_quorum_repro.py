@@ -461,12 +461,17 @@ def test_finding_7_12_14_rights_settle_act2_and_archive_replay(
 
         # Replay ONLY the block archive into two brand-new ValidatorService instances from genesis
         # and verify identical state digests (including the registry compartment) and head digest.
+        # A FINAL answer needs a quorum of votes, not that a validator has applied the block:
+        # that happens in the background, so wait for it before reading the live replica.
+        assert ledger.wait_for_final_delivery(timeout=15.0)
         live_v1 = ledger._validators["validator-1"]  # noqa: SLF001
         live_substates = replica_substates(live_v1._journal, live_v1._meta)  # noqa: SLF001
         live_head = live_v1._vote_store.head()  # noqa: SLF001
         assert live_head is not None
         head_seq = live_head.sequence
         assert head_seq >= 5
+        # The replay must include the settlement, not stop at the block before it.
+        assert settle_res.checkpoint_seq == str(head_seq)
 
         genesis_path = tmp_path / "replay_genesis.json"
         genesis_path.write_bytes(ledger.genesis.canonical_bytes)

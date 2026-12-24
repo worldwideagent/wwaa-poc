@@ -27,8 +27,9 @@ from typing import Any
 class LedgerOp(Enum):
     """Closed journal operations. Zero-posting ops carry an empty posting list.
 
-    ``HOLD_FREEZE_SLICE`` is not one of those ops. The transaction record
-    allows that op an empty posting list, and a balanced pair remains valid.
+    ``HOLD_FREEZE_SLICE`` is not one of those ops. The form of the transaction
+    record allows that op an empty posting list or a balanced pair. This ledger
+    writes the empty list and refuses the pair.
     """
 
     ISSUE_FIXTURE = "ISSUE_FIXTURE"

@@ -2,17 +2,19 @@
 
 DO NOT EDIT BY HAND. Regenerate with ``python3 tools/gen_sdk.py``.
 Source: ``sdk/wwaa_app_sdk/openapi/local_agent_api.v1.openapi.json``.
-Imports only the standard library, httpx and generated SDK models.
+Imports only the standard library, httpx and SDK modules.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any, Literal, TypeVar
 from urllib.parse import quote
 
 import httpx
+from pydantic import BaseModel
 
+from wwaa_app_sdk.errors import NodeUnreachable, OutcomeUnknown, operation_named_in, outcome_is_unclear
 from wwaa_app_sdk.models import (
     AllocationResponse,
     ApprovalHandoff,
@@ -44,6 +46,7 @@ from wwaa_app_sdk.models import (
     PromotionProposalRequest,
     PromotionProposalResponse,
     ReconcileRequest,
+    RedeliverRequest,
     RoyaltyPolicyResponse,
     SealedCreateRequest,
     SealedCreateResponse,
@@ -74,6 +77,7 @@ OPERATIONS: dict[str, tuple[str, str, str]] = {
     'list_operations': ('GET', '/agent/v1/operations', 'read'),
     'get_operation': ('GET', '/agent/v1/operations/{operation_id}', 'read'),
     'reconcile_operation': ('POST', '/agent/v1/operations/{operation_id}/reconcile', 'draft'),
+    'redeliver_operation': ('POST', '/agent/v1/operations/{operation_id}/redeliver', 'draft'),
     'list_peers': ('GET', '/agent/v1/peers', 'read'),
     'get_principal': ('GET', '/agent/v1/principal', 'read'),
     'get_royalty_policy': ('GET', '/agent/v1/royalty-policies/{royalty_policy_digest}', 'read'),
@@ -90,6 +94,14 @@ OPERATIONS: dict[str, tuple[str, str, str]] = {
     'get_terms': ('GET', '/agent/v1/terms/{term_cid}', 'read'),
 }
 
+_Model = TypeVar("_Model", bound=BaseModel)
+
+# The node answers a long poll shortly after ``wait_ms``, so the read may take this much longer.
+_LONG_POLL_MARGIN_SECONDS = 5.0
+
+# Every other transport failure can happen after the node has received the request.
+_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol)
+
 
 class GeneratedApi:
     """Low-level typed caller for every operationId in Local Agent API v1."""
@@ -98,12 +110,30 @@ class GeneratedApi:
         self,
         http_client: httpx.Client,
         error_factory: Callable[[httpx.Response], Exception],
+        *,
+        base_url: str = "",
+        headers: dict[str, str] | None = None,
+        timeout: Any = httpx.USE_CLIENT_DEFAULT,
     ) -> None:
         self._http = http_client
         self._error_factory = error_factory
+        self._base_url = base_url
+        self._headers = httpx.Headers(headers)
+        self._timeout = timeout
+
+    def _timeout_for(self, wait_ms: int | None) -> Any:
+        if not wait_ms:
+            return self._timeout
+        given = self._http.timeout if self._timeout is httpx.USE_CLIENT_DEFAULT else httpx.Timeout(self._timeout)
+        if given.read is None:
+            return given
+        read = max(given.read, wait_ms / 1000 + _LONG_POLL_MARGIN_SECONDS)
+        return httpx.Timeout(connect=given.connect, read=read, write=given.write, pool=given.pool)
 
     def _send(
         self,
+        operation: str,
+        response_model: type[_Model],
         method: str,
         path: str,
         *,
@@ -111,17 +141,61 @@ class GeneratedApi:
         params: dict[str, Any] | None = None,
         headers: dict[str, str] | None = None,
         json_body: dict[str, Any] | None = None,
-    ) -> httpx.Response:
-        response = self._http.request(
-            method,
-            path,
-            params=params,
-            headers=headers,
-            json=json_body,
-        )
-        if response.status_code not in expected_statuses:
-            raise self._error_factory(response)
-        return response
+        content: bytes | None = None,
+        operation_id: str | None = None,
+        wait_ms: int | None = None,
+    ) -> _Model:
+        """Send one request and return its checked body.
+
+        A write that may have reached the node and has no usable answer raises
+        ``OutcomeUnknown``. A read raises the ``httpx`` error unchanged.
+        """
+        is_write = method != "GET"
+
+        def unknown(why: str, response: httpx.Response | None = None) -> OutcomeUnknown:
+            proposal = json_body.get("proposal_id") if json_body else None
+            named = operation_named_in(response) if response is not None else None
+            return OutcomeUnknown(
+                operation=operation,
+                why=why,
+                status_code=response.status_code if response is not None else 0,
+                idempotency_key=(headers or {}).get("Idempotency-Key"),
+                proposal_id=proposal if isinstance(proposal, str) else None,
+                operation_id=operation_id or named,
+            )
+
+        merged = httpx.Headers(self._headers)
+        merged.update(headers)
+        try:
+            response = self._http.request(
+                method,
+                f"{self._base_url}{path}",
+                params=params,
+                headers=merged,
+                json=json_body,
+                content=content,
+                timeout=self._timeout_for(wait_ms),
+                auth=None,
+                follow_redirects=False,
+            )
+        except httpx.RequestError as exc:
+            if not is_write:
+                raise
+            if isinstance(exc, _NOT_SENT):
+                raise NodeUnreachable(operation=operation) from exc
+            raise unknown(f"no complete answer ({type(exc).__name__})") from exc
+        if response.status_code in expected_statuses:
+            try:
+                return response_model.model_validate(response.json())
+            except ValueError as exc:
+                if not is_write:
+                    raise
+                raise unknown("the answer could not be read", response) from exc
+        error = self._error_factory(response)
+        if is_write and outcome_is_unclear(response, error):
+            why = f"HTTP {response.status_code} without a refusal from the node"
+            raise unknown(why, response) from error
+        raise error
 
     def get_allocation(
         self,
@@ -132,7 +206,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_allocation',
+            AllocationResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -140,7 +216,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return AllocationResponse.model_validate(response.json())
 
     def register_app_schema(
         self,
@@ -153,7 +228,9 @@ class GeneratedApi:
         query = None
         headers = {"Idempotency-Key": idempotency_key}
         payload = body.model_dump(mode="json")
-        response = self._send(
+        return self._send(
+            'register_app_schema',
+            AppSchemaRegisterResponse,
             'POST',
             path,
             expected_statuses=(201,),
@@ -161,7 +238,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return AppSchemaRegisterResponse.model_validate(response.json())
 
     def get_approval(
         self,
@@ -172,7 +248,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_approval',
+            ApprovalHandoff,
             'GET',
             path,
             expected_statuses=(200,),
@@ -180,7 +258,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return ApprovalHandoff.model_validate(response.json())
 
     def get_balances(
         self,
@@ -190,7 +267,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_balances',
+            BalancesResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -198,7 +277,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return BalancesResponse.model_validate(response.json())
 
     def request_bundle_export(
         self,
@@ -211,7 +289,9 @@ class GeneratedApi:
         query = None
         headers = {"Idempotency-Key": idempotency_key}
         payload = body.model_dump(mode="json")
-        response = self._send(
+        return self._send(
+            'request_bundle_export',
+            BundleResponse,
             'POST',
             path,
             expected_statuses=(202,),
@@ -219,7 +299,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return BundleResponse.model_validate(response.json())
 
     def request_bundle_import(
         self,
@@ -232,7 +311,9 @@ class GeneratedApi:
         query = None
         headers = {"Idempotency-Key": idempotency_key}
         payload = body.model_dump(mode="json")
-        response = self._send(
+        return self._send(
+            'request_bundle_import',
+            BundleResponse,
             'POST',
             path,
             expected_statuses=(202,),
@@ -240,7 +321,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return BundleResponse.model_validate(response.json())
 
     def list_bundle_imports(
         self,
@@ -254,7 +334,9 @@ class GeneratedApi:
             query['limit'] = limit.value if hasattr(limit, 'value') else limit
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'list_bundle_imports',
+            BundleImportsListResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -262,7 +344,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return BundleImportsListResponse.model_validate(response.json())
 
     def get_bundle(
         self,
@@ -273,7 +354,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_bundle',
+            BundleResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -281,7 +364,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return BundleResponse.model_validate(response.json())
 
     def submit_draft(
         self,
@@ -294,7 +376,9 @@ class GeneratedApi:
         query = None
         headers = {"Idempotency-Key": idempotency_key}
         payload = body.model_dump(mode="json")
-        response = self._send(
+        return self._send(
+            'submit_draft',
+            DraftDecisionResponse,
             'POST',
             path,
             expected_statuses=(200, 202),
@@ -302,7 +386,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return DraftDecisionResponse.model_validate(response.json())
 
     def get_earnings(
         self,
@@ -312,7 +395,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_earnings',
+            EarningsResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -320,7 +405,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return EarningsResponse.model_validate(response.json())
 
     def get_events(
         self,
@@ -343,15 +427,17 @@ class GeneratedApi:
             query['kinds'] = kinds.value if hasattr(kinds, 'value') else kinds
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_events',
+            EventFeedResponse,
             'GET',
             path,
             expected_statuses=(200,),
             params=query,
             headers=headers,
             json_body=payload,
+            wait_ms=wait_ms,
         )
-        return EventFeedResponse.model_validate(response.json())
 
     def get_health(
         self,
@@ -361,7 +447,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_health',
+            HealthResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -369,7 +457,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return HealthResponse.model_validate(response.json())
 
     def list_holds(
         self,
@@ -379,7 +466,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'list_holds',
+            HoldsResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -387,7 +476,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return HoldsResponse.model_validate(response.json())
 
     def request_mandate(
         self,
@@ -400,7 +488,9 @@ class GeneratedApi:
         query = None
         headers = {"Idempotency-Key": idempotency_key}
         payload = body.model_dump(mode="json")
-        response = self._send(
+        return self._send(
+            'request_mandate',
+            MandateRequestResponse,
             'POST',
             path,
             expected_statuses=(202,),
@@ -408,7 +498,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return MandateRequestResponse.model_validate(response.json())
 
     def get_meta(
         self,
@@ -418,7 +507,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_meta',
+            MetaResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -426,7 +517,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return MetaResponse.model_validate(response.json())
 
     def list_operations(
         self,
@@ -443,7 +533,9 @@ class GeneratedApi:
             query['limit'] = limit.value if hasattr(limit, 'value') else limit
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'list_operations',
+            OperationsListResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -451,7 +543,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return OperationsListResponse.model_validate(response.json())
 
     def get_operation(
         self,
@@ -462,15 +553,17 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_operation',
+            OperationResponse,
             'GET',
             path,
             expected_statuses=(200,),
             params=query,
             headers=headers,
             json_body=payload,
+            operation_id=operation_id,
         )
-        return OperationResponse.model_validate(response.json())
 
     def reconcile_operation(
         self,
@@ -484,15 +577,41 @@ class GeneratedApi:
         query = None
         headers = {"Idempotency-Key": idempotency_key}
         payload = body.model_dump(mode="json")
-        response = self._send(
+        return self._send(
+            'reconcile_operation',
+            OperationResponse,
             'POST',
             path,
             expected_statuses=(200,),
             params=query,
             headers=headers,
             json_body=payload,
+            operation_id=operation_id,
         )
-        return OperationResponse.model_validate(response.json())
+
+    def redeliver_operation(
+        self,
+        operation_id: str,
+        body: RedeliverRequest,
+        *,
+        idempotency_key: str,
+    ) -> OperationResponse:
+        """Call ``POST /agent/v1/operations/{operation_id}/redeliver`` (capability: ``draft``)."""
+        path = '/agent/v1/operations/{operation_id}/redeliver'.replace('{operation_id}', quote(operation_id, safe=''))
+        query = None
+        headers = {"Idempotency-Key": idempotency_key}
+        payload = body.model_dump(mode="json")
+        return self._send(
+            'redeliver_operation',
+            OperationResponse,
+            'POST',
+            path,
+            expected_statuses=(200,),
+            params=query,
+            headers=headers,
+            json_body=payload,
+            operation_id=operation_id,
+        )
 
     def list_peers(
         self,
@@ -502,7 +621,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'list_peers',
+            PeersResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -510,7 +631,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return PeersResponse.model_validate(response.json())
 
     def get_principal(
         self,
@@ -520,7 +640,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_principal',
+            PrincipalResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -528,7 +650,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return PrincipalResponse.model_validate(response.json())
 
     def get_royalty_policy(
         self,
@@ -539,7 +660,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_royalty_policy',
+            RoyaltyPolicyResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -547,7 +670,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return RoyaltyPolicyResponse.model_validate(response.json())
 
     def create_sealed(
         self,
@@ -560,7 +682,9 @@ class GeneratedApi:
         query = None
         headers = {"Idempotency-Key": idempotency_key}
         payload = body.model_dump(mode="json")
-        response = self._send(
+        return self._send(
+            'create_sealed',
+            SealedCreateResponse,
             'POST',
             path,
             expected_statuses=(202,),
@@ -568,7 +692,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return SealedCreateResponse.model_validate(response.json())
 
     def open_sealed(
         self,
@@ -582,7 +705,9 @@ class GeneratedApi:
         query = None
         headers = {"Idempotency-Key": idempotency_key}
         payload = body.model_dump(mode="json")
-        response = self._send(
+        return self._send(
+            'open_sealed',
+            SealedOpenResponse,
             'POST',
             path,
             expected_statuses=(200,),
@@ -590,7 +715,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return SealedOpenResponse.model_validate(response.json())
 
     def submit_bom_draft(
         self,
@@ -603,7 +727,9 @@ class GeneratedApi:
         query = None
         headers = {"Idempotency-Key": idempotency_key}
         payload = body.model_dump(mode="json")
-        response = self._send(
+        return self._send(
+            'submit_bom_draft',
+            BomResponse,
             'POST',
             path,
             expected_statuses=(201,),
@@ -611,7 +737,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return BomResponse.model_validate(response.json())
 
     def get_bom(
         self,
@@ -622,7 +747,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_bom',
+            BomResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -630,7 +757,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return BomResponse.model_validate(response.json())
 
     def ingest_episode(
         self,
@@ -643,7 +769,9 @@ class GeneratedApi:
         query = None
         headers = {"Idempotency-Key": idempotency_key}
         payload = body.model_dump(mode="json")
-        response = self._send(
+        return self._send(
+            'ingest_episode',
+            EpisodeIngestResponse,
             'POST',
             path,
             expected_statuses=(201,),
@@ -651,7 +779,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return EpisodeIngestResponse.model_validate(response.json())
 
     def request_promotion(
         self,
@@ -664,7 +791,9 @@ class GeneratedApi:
         query = None
         headers = {"Idempotency-Key": idempotency_key}
         payload = body.model_dump(mode="json")
-        response = self._send(
+        return self._send(
+            'request_promotion',
+            PromotionProposalResponse,
             'POST',
             path,
             expected_statuses=(202,),
@@ -672,7 +801,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return PromotionProposalResponse.model_validate(response.json())
 
     def get_promotion_proposal(
         self,
@@ -683,7 +811,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_promotion_proposal',
+            PromotionProposalResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -691,7 +821,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return PromotionProposalResponse.model_validate(response.json())
 
     def query_spine(
         self,
@@ -723,7 +852,9 @@ class GeneratedApi:
             query['limit'] = limit.value if hasattr(limit, 'value') else limit
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'query_spine',
+            SpineQueryResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -731,7 +862,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return SpineQueryResponse.model_validate(response.json())
 
     def get_spine_revision(
         self,
@@ -742,7 +872,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_spine_revision',
+            SpineRevisionView,
             'GET',
             path,
             expected_statuses=(200,),
@@ -750,7 +882,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return SpineRevisionView.model_validate(response.json())
 
     def submit_terms_draft(
         self,
@@ -763,7 +894,9 @@ class GeneratedApi:
         query = None
         headers = {"Idempotency-Key": idempotency_key}
         payload = body.model_dump(mode="json")
-        response = self._send(
+        return self._send(
+            'submit_terms_draft',
+            PinnedTermsResponse,
             'POST',
             path,
             expected_statuses=(201,),
@@ -771,7 +904,6 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return PinnedTermsResponse.model_validate(response.json())
 
     def get_terms(
         self,
@@ -782,7 +914,9 @@ class GeneratedApi:
         query = None
         headers = None
         payload = None
-        response = self._send(
+        return self._send(
+            'get_terms',
+            PinnedTermsResponse,
             'GET',
             path,
             expected_statuses=(200,),
@@ -790,6 +924,5 @@ class GeneratedApi:
             headers=headers,
             json_body=payload,
         )
-        return PinnedTermsResponse.model_validate(response.json())
 
 __all__ = ["GeneratedApi", "OPERATIONS"]

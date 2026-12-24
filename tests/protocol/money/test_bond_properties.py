@@ -2,7 +2,7 @@
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from wwaa_core.demurrage_q64 import value_at
+from wwaa_core.demurrage_q64 import Account, value_at
 from wwaa_core.vouch import legs_sum
 from wwaa_core.vouch.bond import (
     BondTerms,
@@ -38,15 +38,17 @@ def test_bond_loss_never_exceeds_frozen_free_cover(
 
     frozen = freeze(lien_result.bond, epoch)
     assert legs_sum(frozen.postings) == 0
-    available = value_at(frozen.bond.frozen, epoch)
-    result = forfeit(frozen.bond, BondTerms(), epoch, findings)
+    # A bond is frozen in one block and forfeited in a later one, so its cover decays in between.
+    later = data.draw(st.integers(min_value=epoch, max_value=epoch + 200))
+    available = value_at(frozen.bond.frozen, later)
+    result = forfeit(frozen.bond, BondTerms(), later, findings)
     assert result.scheduled_loss == scheduled_loss(BondTerms(), findings)
     assert result.forfeited <= available
+    assert result.forfeited <= free_cover(lien_result.bond, later) <= amount - encumbered
     assert result.forfeited == min(result.scheduled_loss, available)
     assert result.restitution_amount + result.destination_amount == result.forfeited
     assert result.shortfall == result.scheduled_loss - result.forfeited
-    assert result.bond.open_liens == lien_result.bond.open_liens
-    assert value_at(result.bond.open_liens[0], epoch) == value_at(lien_result.lien, epoch) if encumbered else True
+    assert result.bond.open_liens == lien_result.bond.open_liens == (lien_result.lien,)
     assert legs_sum(result.postings) == 0
 
 
@@ -58,6 +60,16 @@ def test_releasing_lien_returns_only_its_live_value(amount: int, epoch: int) -> 
     assert released.bond.free.booked == value_at(bonded.free, epoch)
     assert released.bond.open_liens == ()
     assert legs_sum(released.postings) == 0
+
+
+def test_loss_is_capped_at_the_live_value_of_the_frozen_cover() -> None:
+    """The scheduled loss equals the amount frozen, but 24 epochs later less than that is left."""
+    frozen = freeze(post(150000000, 0), 0, 100000000).bond
+    result = forfeit(frozen, BondTerms(), 24, 1)
+    assert result.scheduled_loss == 100000000
+    assert result.forfeited == value_at(Account(100000000, 0), 24) == 99988816
+    assert result.shortfall == 11184
+    assert legs_sum(result.postings) == 0
 
 
 def test_quadratic_schedule_and_restitution_cap() -> None:

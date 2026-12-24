@@ -223,7 +223,7 @@ def _post_approval(app: Any, digest: str) -> httpx.Response:
         page = client.get(f"/approve/{digest}")
         assert page.status_code == 200, page.text[:500]
         assert "Approve &amp; Sign with Cold Root" in page.text
-        assert "Issue Root Mandate" in page.text or "Advance Policy Epoch" in page.text
+        assert "Issue Root Mandate" in page.text or "Replace the Working Key" in page.text
         csrf_token, approval_code = extract_csrf_and_code(page.text)
         return client.post(
             f"/approve/{digest}",
@@ -344,7 +344,9 @@ def test_round7_slow_policy_update_succeeds_past_read_timeout(
     tmp_path: Path,
 ) -> None:
     """A policy-update delivery that answers after 16 s is APPROVED; reads stay at 15 s."""
-    card, _body = make_epoch_bump_card_response(request_seed="r7-slow-policy")
+    card, _body = make_epoch_bump_card_response(
+        console_harness.cold_device.genesis, request_seed="r7-slow-policy"
+    )
     node_backend, node_client = _inprocess_owner(console_harness, NODE_PRIMARY, OWNER_PRIMARY)
     node_backend.add_card(card)
     release_clients: list[Any] = [node_client]
@@ -371,7 +373,7 @@ def test_round7_slow_policy_update_succeeds_past_read_timeout(
             result = _post_approval(app, card.approval_request_digest)
             assert result.status_code == 200, result.text[:500]
             assert "APPROVED" in result.text
-            assert "Advance Policy Epoch" in result.text
+            assert "Replace the Working Key" in result.text
             assert sequencer._http.timeout.read == _READ_TIMEOUT_SECONDS
             assert node_client._http.timeout.read == _READ_TIMEOUT_SECONDS
             entries = verify_outcome_log(cfg.audit_log_path)

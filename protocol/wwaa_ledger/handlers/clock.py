@@ -27,7 +27,7 @@ def apply_clock(payload: Mapping[str, Any]) -> Effect:
         raise ClockRejected("clock advance must be the next epoch")
     # Ruling 18 (R1): a frozen-only slice (principal == frozen_slice > 0) does not stop
     # the clock at limit_epoch; it waits until bilateral disposition or slice limit
-    # (limit_epoch + claim_window_epochs).
+    # (funded_epoch: limit_epoch + claim_window_epochs).
     due = tuple(
         hold
         for hold in current.journal.due_holds()

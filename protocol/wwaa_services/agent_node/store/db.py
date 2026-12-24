@@ -647,6 +647,15 @@ class NodeStore:
                 )
             return cur.rowcount == 1
 
+    def ask_again(self, approval_request_digest: str, *, card: Mapping[str, Any], epoch: int) -> None:
+        """Open a withdrawn request once more. An answer of the owner is never taken back here."""
+        with self.write_tx():
+            self._conn.execute(
+                "UPDATE approvals SET status = 'PENDING', card_jcs = ?, recorded_epoch = ? "
+                "WHERE approval_request_digest = ? AND status = 'EXPIRED'",
+                (dumps(dict(card)), epoch, approval_request_digest),
+            )
+
     # -- operations, stage history & flow log ---------------------------------
 
     _ALLOWED_STAGE_TRANSITIONS: dict[str, frozenset[str]] = {
@@ -1112,7 +1121,14 @@ class NodeStore:
             )
 
     def save_budget_ledger(self, ledger: BudgetLedger) -> None:
-        with self.write_tx():
+        """Replace the whole budget record. The caller loads, changes and saves it in one ``write_tx()``.
+
+        Every reservation that is not in ``ledger`` ends here. If the caller had loaded the record
+        before its transaction, a reservation that another thread made since then would be lost.
+        """
+        with self._lock:
+            if not self._conn.in_transaction:
+                raise RuntimeError("load, change and save the budget in one write_tx()")
             # Map confirmed ids and confirmed term_cids onto spent keys for reload completeness.
             confirmed_list = sorted(ledger.confirmed_ids)
             confirmed_by_key: dict[tuple[str, str], list[str]] = {}
@@ -1150,7 +1166,9 @@ class NodeStore:
                     "INSERT INTO budget_reservations("
                     "reservation_id, budget_authority_id, asset_id, operation_id, amount, fee_amount, term_cid, active) "
                     "VALUES (?, ?, ?, ?, ?, ?, ?, 1) "
-                    "ON CONFLICT(reservation_id) DO UPDATE SET active = 1, term_cid = excluded.term_cid",
+                    "ON CONFLICT(reservation_id) DO UPDATE SET budget_authority_id = excluded.budget_authority_id, "
+                    "asset_id = excluded.asset_id, operation_id = excluded.operation_id, amount = excluded.amount, "
+                    "fee_amount = excluded.fee_amount, term_cid = excluded.term_cid, active = 1",
                     (
                         res_id,
                         res.key.budget_authority_id,

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import threading
 from typing import Any
 
 import pytest
@@ -10,6 +11,8 @@ from wwaa_core.dst import digest, digest_text
 from wwaa_core.errors import ReasonCode, Stage
 from wwaa_ledger.checkpoint import verify_chain, verify_checkpoint
 from wwaa_ledger.quorum import SigningProfile
+from wwaa_services.agent_node.border_contract import ServiceClientError
+from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
 from wwaa_services.ledger_node.contract import (
     LedgerClientError,
     LedgerOpRequest,
@@ -71,8 +74,6 @@ def test_one_validator_stopped_still_finalises_with_two_signatures(
         ledger.start_validator("validator-3")
         ledger.stop_validator("validator-1")
         assert ledger.hooks_client is not None
-        from wwaa_services.agent_node.hooks_contract import ClockAdvanceRequest
-
         clk = ledger.hooks_client.advance_clock(
             ClockAdvanceRequest(hours=1, reason="catchup check"),
             idempotency_key="clk-catchup-1",
@@ -142,6 +143,82 @@ def test_two_validators_stopped_fails_closed_and_same_block_finalises_on_return(
         assert final_res.receipt is not None
         assert client.get_ledger_hold("act1-primary").state == "OPEN"
         assert client.get_latest_checkpoint().body_digest == frozen_body_digest
+
+
+def test_block_scheduled_while_a_delivery_worker_stops_is_delivered(
+    crypto_rig: SessionCryptoRig,
+) -> None:
+    """A block that is final just as a validator's delivery worker stops still reaches that validator."""
+    with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
+        hooks = ledger.hooks_client
+        seq_svc = ledger._sequencer  # noqa: SLF001
+        assert hooks is not None
+        assert seq_svc is not None
+
+        def _advance(height: int) -> str | None:
+            return hooks.advance_clock(
+                ClockAdvanceRequest(hours=1, reason=f"delivery {height}"),
+                idempotency_key=f"clk-delivery-{height}",
+            ).checkpoint_seq
+
+        # After the delivery of block 1 the worker for validator-3 looks once more for a newer block.
+        # Make block 2 final in that same thread, at the moment when it gives the lock back.
+        last_look: list[int] = []
+        second_seq: list[str | None] = []
+        second_done = threading.Event()
+        orig_catch_up = seq_svc._catch_up_validator_to  # noqa: SLF001
+
+        def _note_worker(vid: str, vclient: Any, target_seq: int) -> bool:
+            delivered = orig_catch_up(vid, vclient, target_seq)
+            if vid == "validator-3" and target_seq == 1:
+                last_look.append(threading.get_ident())
+            return delivered
+
+        class _FinalAfterLastLook(threading.Condition):
+            def __exit__(self, *exc_info: Any) -> None:
+                super().__exit__(*exc_info)
+                if last_look == [threading.get_ident()]:
+                    last_look.clear()
+                    try:
+                        second_seq.append(_advance(2))
+                    finally:
+                        second_done.set()
+
+        seq_svc._catch_up_validator_to = _note_worker  # type: ignore[method-assign]  # noqa: SLF001
+        seq_svc._sync_cond = _FinalAfterLastLook()  # noqa: SLF001
+
+        assert _advance(1) == "1"
+        assert second_done.wait(timeout=15.0)
+        assert second_seq == ["2"]
+        assert ledger.wait_for_final_delivery(timeout=15.0)
+        assert ledger.validator_clients["validator-3"].get_healthz().head_sequence == "2"
+
+
+def test_unexpected_error_in_a_delivery_worker_does_not_block_later_deliveries(
+    crypto_rig: SessionCryptoRig,
+) -> None:
+    """An unexpected error ends only that delivery; the next block brings the validator up to date."""
+    with crypto_rig.new_ledger(signing_profile=SigningProfile.TEST_128F) as ledger:
+        hooks = ledger.hooks_client
+        seq_svc = ledger._sequencer  # noqa: SLF001
+        assert hooks is not None
+        assert seq_svc is not None
+        orig_catch_up = seq_svc._catch_up_validator_to  # noqa: SLF001
+
+        def _fail_block_1(vid: str, vclient: Any, target_seq: int) -> bool:
+            if vid == "validator-3" and target_seq == 1:
+                raise RuntimeError("unexpected")
+            return orig_catch_up(vid, vclient, target_seq)
+
+        seq_svc._catch_up_validator_to = _fail_block_1  # type: ignore[method-assign]  # noqa: SLF001
+        for height, head in ((1, "0"), (2, "2")):
+            clk = hooks.advance_clock(
+                ClockAdvanceRequest(hours=1, reason=f"delivery {height}"),
+                idempotency_key=f"clk-delivery-{height}",
+            )
+            assert clk.checkpoint_seq == str(height)
+            assert ledger.wait_for_final_delivery(timeout=15.0)
+            assert ledger.validator_clients["validator-3"].get_healthz().head_sequence == head
 
 
 def test_validator_refuses_second_different_block_at_same_height(
@@ -219,17 +296,29 @@ def test_tampered_state_digest_refused_by_all_three_validators(
         assert res.status == "FINAL"
         assert res.checkpoint_seq == "2"
 
-        # Construct a height-3 proposal with a tampered sub-state digest in compartment_manifest.
-        archived_2 = ledger._sequencer._store.get_proposal_archive(2)  # noqa: SLF001
-        assert archived_2 is not None
-        tampered = copy.deepcopy(archived_2)
-        tampered["body"]["sequence"] = "3"
-        tampered["body"]["previous_checkpoint_digest"] = res.checkpoint_digest
+        # A FINAL answer needs a quorum of votes, not that every validator has applied block 2. One
+        # that has not would refuse the height of the next proposal and never compare its digests.
+        assert ledger.wait_for_final_delivery(timeout=15.0)
+
+        # Take the real proposal for block 3 while no validator can vote on it, and change one digest.
+        assert ledger.hooks_client is not None
+        for vid in ledger.validator_clients:
+            ledger.stop_validator(vid)
+        with pytest.raises(ServiceClientError):
+            ledger.hooks_client.advance_clock(
+                ClockAdvanceRequest(hours=1, reason="tampered digest"),
+                idempotency_key="clk-tamper-3",
+            )
+        for vid in ledger.validator_clients:
+            ledger.start_validator(vid)
+        pending = ledger._sequencer._store.get_pending_proposal()  # noqa: SLF001
+        assert pending is not None
+        assert pending.sequence == 3
+        honest_req = ValidatorProposalRequest.model_validate(pending.bundle["proposal"])
+        tampered = copy.deepcopy(pending.bundle["proposal"])
         tampered["compartment_manifest"]["compartments"][0]["revision_root"] = digest_text(
             digest("wwaa-poc/v1/ledger.checkpoint", b"tampered-substate")
         )
-        tampered["envelopes"] = []
-        tampered["transactions"] = []
         tampered_req = ValidatorProposalRequest.model_validate(tampered)
 
         for vid, vclient in ledger.validator_clients.items():
@@ -238,7 +327,13 @@ def test_tampered_state_digest_refused_by_all_three_validators(
             )
             assert reply.accepted is False, f"{vid} accepted a tampered state digest!"
             assert reply.vote is None
-            assert len(reply.reason_codes) >= 1
+            assert reply.reason_codes == [ReasonCode.PAYLOAD_DIGEST_MISMATCH]
+            # Other checks refuse with the same code, so the detail must name the digests.
+            assert reply.detail == "sub-state digests do not match validator re-execution"
+
+            # Without the changed digest the same validator accepts the same proposal.
+            honest = vclient.submit_validator_proposal(honest_req, idempotency_key=f"honest-{vid}")
+            assert honest.accepted is True, (vid, honest.detail)
 
 
 @pytest.mark.slow

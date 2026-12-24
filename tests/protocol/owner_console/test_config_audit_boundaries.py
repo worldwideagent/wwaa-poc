@@ -90,7 +90,7 @@ def test_exact_integer_amount_formatting_never_rounds() -> None:
     assert format_exact_amount("0", 6) == "0.000000"
     assert format_exact_amount("1", 6) == "0.000001"
     assert format_exact_amount("600000000", 6) == "600.000000"
-    assert format_exact_amount("500391598", 6) == "500.391598"
+    assert format_exact_amount("500402792", 6) == "500.402792"
     assert format_exact_amount("100067330305", 6) == "100067.330305"
     assert format_exact_amount("42", 0) == "42"
 

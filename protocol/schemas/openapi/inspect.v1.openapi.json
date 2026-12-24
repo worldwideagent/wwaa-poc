@@ -25,7 +25,7 @@
         "type": "string"
       },
       "Decision": {
-        "description": "Three-way result. Anything but ALLOW stops the operation (spec RGT-012, p.110).",
+        "description": "Three-way result. Anything but ALLOW stops the operation (RGT-012, v5.6.2 folio 125).",
         "enum": [
           "ALLOW",
           "DENY",

@@ -56,11 +56,13 @@ from wwaa_ledger.checkpoint import (
 from wwaa_ledger.journal import Journal, JournalError
 from wwaa_ledger.quorum import SigningProfile, create_validator_vote
 from wwaa_ledger.sql import SCHEMA_SQL
+from wwaa_ledger.sql.effects import open_claims_wire
 from wwaa_ledger.state import substate_digests
 from wwaa_ledger.txtypes import LedgerOp
 from wwaa_services.agent_node.api_contract import ProblemDetail
 from wwaa_services.bootstrap.genesis import Genesis
 from wwaa_services.ledger_node.contract import (
+    CLOSED_LEDGER_HOLD_STATES,
     AccountStatusResponse,
     FinalizedCheckpointView,
     InclusionProofResponse,
@@ -81,7 +83,11 @@ from wwaa_services.ledger_node.contract import (
     PolicyUpdateResponse,
     SequencerHealthResponse,
 )
-from wwaa_services.ledger_node.sequencer.translation import extract_envelope_scope
+from wwaa_services.ledger_node.sequencer.translation import (
+    ReplicaMetadata,
+    _labels_after_key_change,
+    extract_envelope_scope,
+)
 
 _STATUS_TAG = "wwaa-poc/v1/node.test.receipt"
 _MAX_STATUS_AGE = 24
@@ -139,8 +145,9 @@ class FakeLedgerSequencer:
         self._policy_states: dict[str, dict[str, Any]] = {}
         self._keysets: dict[str, dict[str, Any]] = {}
         self._keys: dict[str, dict[str, dict[str, Any]]] = {}
-        self._delegate_bindings: dict[str, dict[str, list[str]]] = {}
+        self._delegate_bindings = ReplicaMetadata.from_genesis(genesis).delegate_bindings
         self._writer_fences: dict[str, str | None] = {}
+        self._policy_records: dict[str, dict[str, Any]] = {}
         self._bond_by_terms_digest: dict[str, str] = {}
         self._default_bond_account: str | None = None
 
@@ -151,12 +158,6 @@ class FakeLedgerSequencer:
             self._policy_states[acct_id] = dict(entry.policy_state)
             self._keysets[acct_id] = dict(entry.keyset)
             self._keys[acct_id] = genesis.all_keys_for_account(acct_id)
-            bindings: dict[str, list[str]] = {}
-            if entry.runtime_id is not None and entry.delegate_keys:
-                bindings[f"delegate-{entry.runtime_id}"] = [k.key_id for k in entry.delegate_keys]
-                bindings[entry.runtime_id] = [k.key_id for k in entry.delegate_keys]
-            bindings[acct_id] = [k.key_id for k in entry.delegate_keys]
-            self._delegate_bindings[acct_id] = bindings
             self._writer_fences[acct_id] = None
 
         # Ordered committed journal transactions (wire ``ledger.transaction`` dicts) and checkpoints.
@@ -455,7 +456,7 @@ class FakeLedgerSequencer:
             return self._bond_by_terms_digest[bond_ref]
         if self._default_bond_account is not None:
             return self._default_bond_account
-        raise LedgerProblemError.from_reason(ReasonCode.BOND_NOT_POSTED, "no bond posted on ledger")
+        raise LedgerProblemError.from_reason(ReasonCode.TERMS_NOT_PINNED, "no bond posted on ledger")
 
     # -- SequencerBackend methods ----------------------------------------------
 
@@ -794,7 +795,7 @@ class FakeLedgerSequencer:
         holds = list(terms.get("holds") or [])
         if not holds:
             raise LedgerProblemError.from_reason(
-                ReasonCode.AMOUNT_EXCEEDS_TERMS, "terms record contains no holds", operation_id=operation_id
+                ReasonCode.TERMS_NOT_PINNED, "terms record contains no holds", operation_id=operation_id
             )
 
         last_tx_id: str | None = None
@@ -835,7 +836,11 @@ class FakeLedgerSequencer:
                     self.journal,
                     tx_header,
                     lp,
-                    supplement={"bond_account": bond_acct, "default_action": "release"},
+                    supplement={
+                        "bond_account": bond_acct,
+                        "default_action": "release",
+                        **{key: line[key] for key in ("claim_window_epochs",) if key in line},
+                    },
                 )
             except JournalError as exc:
                 reason = exc.reason or ReasonCode.BUDGET_EXCEEDED
@@ -1163,7 +1168,7 @@ class FakeLedgerSequencer:
                 )
             if str(instruction["amount"]) != format_amount(primary.principal):  # type: ignore[index]
                 return self._rejected_op_response(
-                    operation_id, ReasonCode.AMOUNT_EXCEEDS_TERMS, account_scope=account_scope
+                    operation_id, ReasonCode.UNTYPED_PROPOSAL, account_scope=account_scope
                 )
         else:
             # Select the primary hold (prefer "primary" in hold_id, else first open).
@@ -1312,7 +1317,7 @@ class FakeLedgerSequencer:
                 res = apply_ledger_op(self.journal, tx_header, lp, supplement={})
             except JournalError as exc:
                 raise LedgerProblemError.from_reason(
-                    exc.reason or ReasonCode.INVARIANT_VIOLATION, str(exc), operation_id=operation_id
+                    exc.reason or ReasonCode.EFFECT_UNKNOWN, str(exc), operation_id=operation_id
                 ) from exc
             wire_tx = self._record_committed_tx(tx_header, res)
             tx_idx = len(self._all_txs) - 1
@@ -1371,9 +1376,11 @@ class FakeLedgerSequencer:
                 principal=hold_row.principal,
                 account=Account(hold_row.booked, hold_row.ref_epoch),
                 carry=hold_row.carry,
+                reference=hold_row.reference,
                 lien=Account(hold_row.lien_booked, hold_row.lien_ref),
                 opened_epoch=hold_row.opened_epoch,
                 limit_epoch=hold_row.limit_epoch,
+                funded_epoch=hold_row.funded_epoch,
                 default=hold_row.default_action,
                 frozen_slice=hold_row.frozen_slice,
                 status=hold_row.status,
@@ -1409,7 +1416,7 @@ class FakeLedgerSequencer:
                 res = apply_ledger_op(self.journal, tx_header, lp)
             except JournalError as exc:
                 raise LedgerProblemError.from_reason(
-                    exc.reason or ReasonCode.INVARIANT_VIOLATION, str(exc), operation_id=operation_id
+                    exc.reason or ReasonCode.EFFECT_UNKNOWN, str(exc), operation_id=operation_id
                 ) from exc
             wire_tx = self._record_committed_tx(tx_header, res)
             tx_idx = len(self._all_txs) - 1
@@ -1518,7 +1525,19 @@ class FakeLedgerSequencer:
                     f"expected epoch {expected_epoch} != current epoch {current_epoch}",
                 )
 
-            if body.new_keyset is not None:
+            if body.record_type == "auth.policy_update":
+                # As strict as the real ledger: a new epoch comes with a keyset of its own.
+                if (
+                    body.new_keyset is None
+                    or body.new_keyset["policy_epoch"] != body.body["policy_epoch"]
+                    or digest_text(record_digest("keyset", body.new_keyset)) != body.body["keyset_commitment"]
+                ):
+                    raise LedgerProblemError.from_reason(
+                        ReasonCode.KEY_NOT_IN_KEYSET, "new_keyset is missing or is not the one of this update"
+                    )
+                self._delegate_bindings[acct_id] = _labels_after_key_change(
+                    self._delegate_bindings.get(acct_id, {}), self._keysets[acct_id], body.new_keyset
+                )
                 self._keysets[acct_id] = copy.deepcopy(body.new_keyset)
             if body.new_keys:
                 self._keys[acct_id].update({k: copy.deepcopy(v) for k, v in body.new_keys.items()})
@@ -1538,11 +1557,19 @@ class FakeLedgerSequencer:
                     "policy_epoch": format_index(new_epoch),
                     "keyset_commitment": new_kset_commit,
                     "active_policy_root": body.body.get("active_policy_root", current_state["active_policy_root"]),
-                    "predecessor_update_digest": rec_digest,
+                    "predecessor_update_digest": body.body["predecessor_update_digest"],
                     "checkpoint_digest": cp.body_digest,
+                    "update_digest": rec_digest,
                 },
             )
             self._policy_states[acct_id] = new_state
+            self._policy_records[acct_id] = {
+                "schema": "wwaa-poc/wwap.envelope/1",
+                "v": 1,
+                "type": body.record_type,
+                "payload": copy.deepcopy(body.body),
+                "att": [copy.deepcopy(body.signature)],
+            }
             self._append_stream_event(
                 event_type="policy.updated",
                 checkpoint_seq=parse_index(cp.body["sequence"]),
@@ -1670,6 +1697,7 @@ class FakeLedgerSequencer:
                     k: list(v) for k, v in self._delegate_bindings.get(account_id, {}).items()
                 },
                 active_writer_fence=self._writer_fences.get(account_id),
+                active_update=copy.deepcopy(self._policy_records.get(account_id)),
                 observed_epoch=format_index(self.journal.clock()),
                 max_status_age=format_index(_MAX_STATUS_AGE),
                 checkpoint_seq=head.body["sequence"],
@@ -1683,9 +1711,8 @@ class FakeLedgerSequencer:
             head = self._checkpoints[0] if self.checkpoint_fault == "regress_seq" else self._checkpoints[-1]
             raw = head.to_dict()
             if self.checkpoint_fault == "bad_sig" and raw.get("signatures"):
-                sig_hex = raw["signatures"][0]["sig"]
-                flipped = ("0" if sig_hex[0] != "0" else "1") + sig_hex[1:]
-                raw["signatures"][0]["sig"] = flipped
+                for vote in raw["signatures"]:
+                    vote["signature"]["sig"] = vote["signature"]["sig"][::-1]
             return FinalizedCheckpointView.model_validate(raw)
 
     def get_checkpoint(self, seq: str) -> FinalizedCheckpointView:
@@ -1770,13 +1797,10 @@ class FakeLedgerSequencer:
             if row is None:
                 raise LedgerProblemError.not_found(f"hold {hold_id} not found")
             now_epoch = self.journal.clock()
-            state_map = {
-                "open": "OPEN",
-                "frozen": "FROZEN",
-                "settled": "SETTLED",
-                "released": "RELEASED",
-                "refunded": "RELEASED",
-            }
+            if row.status == "open":
+                state = "FROZEN" if row.frozen_slice else "OPEN"
+            else:
+                state = CLOSED_LEDGER_HOLD_STATES[row.status]
             live = (
                 0
                 if row.booked == 0
@@ -1805,9 +1829,11 @@ class FakeLedgerSequencer:
                 booked=format_amount(row.booked),
                 ref_epoch=format_index(row.ref_epoch),
                 live_amount=format_amount(live),
-                state=state_map.get(row.status, "OPEN"),  # type: ignore[arg-type]
+                state=state,  # type: ignore[arg-type]
                 max_hold_epochs=format_index(row.limit_epoch - row.opened_epoch),
                 frozen_slices=slices,
+                bond_lien_released=None if row.bond_lien_released is None else format_amount(row.bond_lien_released),
+                open_claims=open_claims_wire(row.open_claims),  # type: ignore[arg-type]
             )
 
     def get_ledger_journal(
@@ -1826,12 +1852,14 @@ class FakeLedgerSequencer:
                 if op is not None and wire_tx["op"] != op.value:
                     continue
                 cp_seq = self._tx_checkpoint_seq[idx - 1]
+                paid = self.journal.paid_to_payer(wire_tx["tx_id"])
                 entries.append(
                     JournalEntryView(
                         seq=format_index(idx),
                         checkpoint_seq=None if cp_seq is None else format_index(cp_seq),
                         recorded_epoch=format_index(self._tx_recorded_epoch[idx - 1]),
                         transaction=copy.deepcopy(wire_tx),
+                        payer_amount=None if paid is None else format_amount(paid),
                     )
                 )
             has_more = len(entries) > limit

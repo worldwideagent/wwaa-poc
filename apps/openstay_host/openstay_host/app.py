@@ -15,12 +15,13 @@ from jinja2 import Environment, FileSystemLoader
 from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
-from wwaa_app_sdk.closure import ClosureClient
+from wwaa_app_sdk.closure import ClosureClient, ClosureRefused
 
 from .fixture import InMemoryHostDataPort
 from .ids import operation_key
 from .inbox import project_inbox
 from .models import (
+    COVERAGE_BREACH,
     AppTerms,
     Decision,
     DraftIntent,
@@ -51,8 +52,11 @@ _REASON_LINES = {
 }
 
 _RELEASE_NOT_SETTLED = "The stay hold is not settled yet"
+_RELEASE_STAY_BREACH = "The stay hold closed without full payment"
+_RELEASE_STAY_DIVIDED = "The stay hold closed without a settlement"
 _RELEASE_NOT_OPEN = "The refundable hold is not open"
 _RELEASE_ALREADY = "The refundable hold is already released"
+_RELEASE_BREACH = "The refundable hold closed, but part of what it owed was not paid"
 _RELEASE_NO_GUEST = "No accepted quote names the guest"
 _RELEASE_UNPUBLISHED = "Publish the offer before releasing a hold"
 _RELEASE_NO_LINE = "The pinned terms have no refundable hold."
@@ -166,9 +170,9 @@ class ReleaseForm:
     term_cid: str
 
 
-def _event_hold_state(events: tuple[Event, ...] | list[Event], term_cid: str, hold_id: str) -> str | None:
-    """Latest hold.updated state for one hold, used when the hold list is behind the feed."""
-    found: str | None = None
+def _event_hold(events: tuple[Event, ...] | list[Event], term_cid: str, hold_id: str) -> Mapping[str, Any]:
+    """Latest hold.updated payload for one hold, used when the hold list is behind the feed."""
+    found: Mapping[str, Any] = {}
     for event in events:
         if event.kind != "hold.updated" or event.term_cid != term_cid:
             continue
@@ -183,7 +187,7 @@ def _event_hold_state(events: tuple[Event, ...] | list[Event], term_cid: str, ho
             continue
         state = event.payload.get("state")
         if isinstance(state, str) and state:
-            found = state
+            found = event.payload
     return found
 
 
@@ -209,9 +213,16 @@ def _release_panel(
     term_holds = [hold for hold in holds if hold.term_cid == listing.term_cid]
     settle_row = next((hold for hold in term_holds if settle is not None and hold.hold_id == settle.hold_id), None)
     release_row = next((hold for hold in term_holds if hold.hold_id == release.hold_id), None)
+    reported = _event_hold(events, listing.term_cid, release.hold_id).get("state")
+    stay = _event_hold(events, listing.term_cid, settle.hold_id) if settle is not None else {}
+    if COVERAGE_BREACH in {reported, release_row.state if release_row else None}:
+        return None, _RELEASE_BREACH
+    if COVERAGE_BREACH in {stay.get("state"), settle_row.state if settle_row else None}:
+        return None, _RELEASE_STAY_BREACH
+    if stay.get("state") == "RELEASED" and stay.get("payee_amount") is not None:
+        return None, _RELEASE_STAY_DIVIDED
     if settle_row is None or settle_row.state != "SETTLED":
         return None, _RELEASE_NOT_SETTLED
-    reported = _event_hold_state(events, listing.term_cid, release.hold_id)
     if reported == "RELEASED" or (release_row is not None and release_row.state == "RELEASED"):
         return None, _RELEASE_ALREADY
     if release_row is None or release_row.state != "OPEN":
@@ -340,13 +351,16 @@ def create_app(
             return render(request, "_mutation.html", values)
         return render(request, "stays.html", values)
 
-    def error_page(request: Request, status_code: int, detail: object) -> Response:
+    def error_page(
+        request: Request, status_code: int, detail: object, *, heading: str = "Request refused"
+    ) -> Response:
         fragment = request.headers.get("hx-request") == "true"
         return render(
             request,
             "request_error.html",
             {
                 "layout": "_bare.html" if fragment else "base.html",
+                "heading": heading,
                 "detail": _detail_text(detail),
                 "back_href": _back_href(request.url.path),
                 "active_nav": None,
@@ -399,7 +413,8 @@ def create_app(
                 return render(
                     request, "closure.html", {"error": True, "active_nav": "stays"}, status_code=503
                 )
-            return render(request, "closure.html", {"timeline": timeline, "active_nav": "stays"})
+            context = {"timeline": timeline, "request_id": operation_key(), "active_nav": "stays"}
+            return render(request, "closure.html", context)
 
         @app.get("/stays/closure/{op}/evidence")
         async def export_evidence(op: str) -> Response:
@@ -424,12 +439,14 @@ def create_app(
             action = _form_text(data, "action")
             try:
                 if action == "PREPARE":
+                    # The page carries the identifier, so sending the same page again is a replay.
+                    request_id = _optional_form_text(data, "request_id", maximum=128)
                     op = _optional_form_text(data, "operation_id", maximum=32)
                     target = _form_text(data, "target")
                     if op is None:
                         if target != "A" or "previous_generation" in data or "confirm_need" in data:
                             raise HTTPException(422, "Invalid initial reservation")
-                        await run_in_threadpool(closure.prepare, target)
+                        await run_in_threadpool(closure.prepare, target, request_id=request_id)
                     else:
                         generation = _form_text(data, "previous_generation", maximum=19)
                         if (
@@ -441,13 +458,29 @@ def create_app(
                         ):
                             raise HTTPException(422, "Confirm the current stay before reserving a replacement")
                         await run_in_threadpool(
-                            closure.prepare, target, op, previous_generation=int(generation), confirm_need=True
+                            closure.prepare, target, op, previous_generation=int(generation),
+                            confirm_need=True, request_id=request_id,
                         )
                 else:
                     op = _form_text(data, "operation_id", maximum=32)
                     await run_in_threadpool(closure.submit, op, action, _form_text(data, "digest"))
-            except (httpx.HTTPError, ValueError) as exc:
-                raise HTTPException(409, "Check the original operation before any new request") from exc
+            except ClosureRefused as exc:
+                reason = exc.detail or f"HTTP {exc.status_code}"
+                raise HTTPException(
+                    409, f"The owner refused: {reason}. Check the original operation before any new request"
+                ) from exc
+            except (httpx.ConnectError, httpx.ConnectTimeout):
+                return error_page(
+                    request, 503, "The owner cannot be reached. Nothing was changed", heading="Not sent"
+                )
+            except (httpx.HTTPError, ValueError):
+                return error_page(
+                    request,
+                    409,
+                    "The owner gave no clear answer, so the request may have been carried out. "
+                    "Check the original operation before any new request",
+                    heading="Outcome unknown",
+                )
             return RedirectResponse("/stays/closure", status_code=303)
 
     @app.get("/", include_in_schema=False)

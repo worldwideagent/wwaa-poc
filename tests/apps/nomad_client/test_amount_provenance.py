@@ -220,15 +220,15 @@ def test_receipt_uses_event_display_twins_for_all_settlement_figures() -> None:
     pages, history = _act1_amount_pages()
     parser = _parse_page(pages["receipt"])
     assert [marker["display"] for marker in parser.markers] == [
-        "500.391598 KNC",
+        "500.402792 KNC",
         "400.000000 KNC",
-        "100.033558 KNC",
-        "400.179054 KNC",
+        "100.044747 KNC",
+        "400.179059 KNC",
         "400.000000 KNC",
         "0.134292 KNC",
         "0.178986 KNC",
-        "0.044762 KNC",
-        "100.033558 KNC",
+        "0.044767 KNC",
+        "100.044747 KNC",
     ]
     for marker in parser.markers[1:]:
         assert marker["route"] == "GET /agent/v1/events"

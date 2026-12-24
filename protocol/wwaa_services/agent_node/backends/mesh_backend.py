@@ -8,6 +8,7 @@ from wwaa_services.agent_node.api_contract import ApprovalStatusName, SpineClass
 from wwaa_services.agent_node.mesh_contract import (
     ApprovalRequestCardResponse,
     ApprovalRequestsListResponse,
+    ApprovalRequestSummary,
     InspectEffectsResponse,
     InspectFlowResponse,
     InspectHooksResponse,
@@ -44,6 +45,9 @@ class OwnerServiceBackend:
         idempotency_key: str,
     ) -> OwnerApprovalAck:
         return self._engine.submit_owner_approval(body, idempotency_key=idempotency_key)
+
+    def request_key_change(self) -> ApprovalRequestSummary:
+        return self._engine.approvals.request_key_change()
 
 
 class InspectServiceBackend:

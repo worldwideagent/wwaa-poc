@@ -1,13 +1,15 @@
 {% extends "base.html" %}
 {% from "partials/amount.html" import show as amount %}
+{% from "partials/coverage_breach.html" import show as coverage_breach %}
 {% block content %}
 <section class="nm-card">
   <h1 class="nm-page-title">Trip Timeline</h1>
   {% if stay %}
     <div class="nm-chip-row">
       <span class="nm-badge nm-badge-ok">{{ stay.source_kind }}</span>
-      <span class="nm-badge">{{ stay.status_label }}</span>
+      <span class="nm-badge{% if stay.breached_holds %} nm-badge-danger{% endif %}">{{ stay.status_label }}</span>
     </div>
+    {{ coverage_breach(stay.breached_holds) }}
 
     <div class="nm-untrusted">
       <span class="nm-untrusted-label">from host, unverified</span>

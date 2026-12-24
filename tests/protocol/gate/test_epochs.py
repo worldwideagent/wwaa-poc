@@ -112,7 +112,7 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
             term_cid: PinnedTermsEntry(
                 terms=terms,
                 expires_at=1300,
-                carry_amount=391_598,
+                carry_amount=402_792,
                 payee_account_id="acct-provider",
             )
         },
@@ -211,7 +211,7 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
             mandate_chain=(mandate_e2,),
             public_keys=keyring.account_state_e2.keys,
             cold_root_key_id=keyring.cold_key_id,
-            amount=500_391_598,
+            amount=500_402_792,
             asset_id=FIXTURE_ASSET_ID,
         )
         == []
@@ -229,7 +229,7 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
             mandate_chain=(mandate_e2,),
             public_keys=keyring.account_state_e2.keys,
             cold_root_key_id=keyring.cold_key_id,
-            amount=500_391_598,
+            amount=500_402_792,
             asset_id=FIXTURE_ASSET_ID,
         )
         == []
@@ -246,7 +246,7 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
         mandate_chain=(mandate_e2,),
         public_keys=keyring.account_state_e2.keys,
         cold_root_key_id=keyring.cold_key_id,
-        amount=500_391_598,
+        amount=500_402_792,
         asset_id=FIXTURE_ASSET_ID,
     )
     assert ReasonCode.POLICY_EPOCH_SUPERSEDED in reasons_pe_old
@@ -263,7 +263,7 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
         mandate_chain=(mandate_e2,),
         public_keys=keyring.account_state_e2.keys,
         cold_root_key_id=keyring.cold_key_id,
-        amount=500_391_598,
+        amount=500_402_792,
         asset_id=FIXTURE_ASSET_ID,
     )
     assert ReasonCode.STATUS_WATERMARK_STALE in reasons_pe_ahead
@@ -280,7 +280,7 @@ def test_divergent_ledger_epoch_1000_and_policy_epoch_2_are_never_interchanged(
         mandate_chain=(mandate_e2,),
         public_keys=keyring.account_state_e2.keys,
         cold_root_key_id=keyring.cold_key_id,
-        amount=500_391_598,
+        amount=500_402_792,
         asset_id=FIXTURE_ASSET_ID,
     )
     assert ReasonCode.MANDATE_EXPIRED in reasons_clock_exp

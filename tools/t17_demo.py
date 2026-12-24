@@ -14,10 +14,11 @@ from pathlib import Path
 
 import uvicorn
 from fastapi import FastAPI, Form, HTTPException, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse, RedirectResponse
 
 ROOT = Path(__file__).resolve().parents[1]
 SDK = Path(os.environ.get("WWAA_SDK_DIR", ROOT / "run/wwaa-reference-v56")).resolve()
+PINNED = json.loads((ROOT / "tools/ci/pins.json").read_text(encoding="utf-8"))["sdk"]["revision"]
 LANES = ["ORDER", "INVENTORY", "PAYMENT", "EVIDENCE", "BUDGET", "CHOICE", "AGENTS"]
 ACTIONS = {
     "start": "Book A · lose reply and request closure",
@@ -37,9 +38,26 @@ ACTIONS = {
 }
 
 
+class StepFailed(Exception):
+    """A step did not run. The text says why and what to check."""
+
+
+def checked_out():
+    """Return the commit of the SDK checkout, or None when it is not a Git checkout."""
+    try:
+        found = subprocess.run(
+            ["git", "-C", str(SDK), "rev-parse", "HEAD"], capture_output=True, text=True, timeout=10, check=False
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return found.stdout.strip() if found.returncode == 0 else None
+
+
 def step(directory, action):
     if not (SDK / "wwaa_core/commerce.py").is_file():
-        raise SystemExit("Set WWAA_SDK_DIR to the reviewed public SDK checkout. See docs/design/T17.md.")
+        raise StepFailed(
+            f"No public SDK at {SDK}. Check out commit {PINNED} and set WWAA_SDK_DIR to it. See docs/design/T17.md."
+        )
     # Import only the external SDK in this subprocess. No Compose package or keys.
     proc = subprocess.run(
         [sys.executable, "-B", "-P", str(ROOT / "tools/t17_adapter.py"), str(directory), action],
@@ -48,8 +66,13 @@ def step(directory, action):
         capture_output=True,
         text=True,
         timeout=35,
-        check=True,
+        check=False,
     )
+    if proc.returncode:
+        raise StepFailed(
+            f"The step {action} failed with the SDK at commit {checked_out() or 'unknown'}. "
+            f"This exercise was checked with commit {PINNED}. The step printed:\n{proc.stderr.strip()}"
+        )
     return json.loads(proc.stdout)
 
 
@@ -129,6 +152,11 @@ def serve(directory):
     lock = threading.Lock()
     view = step(directory, "inspect")
     api = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
+
+    @api.exception_handler(StepFailed)
+    def failed(_request, exc):
+        print(exc, file=sys.stderr, flush=True)
+        return PlainTextResponse("This step failed. The terminal shows the reason.", status_code=500)
 
     @api.get("/")
     def home(request: Request):
@@ -225,8 +253,11 @@ def check():
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--check", action="store_true")
-    if parser.parse_args().check:
-        check()
-    else:
-        with tempfile.TemporaryDirectory() as session:
-            serve(session)
+    try:
+        if parser.parse_args().check:
+            check()
+        else:
+            with tempfile.TemporaryDirectory() as session:
+                serve(session)
+    except StepFailed as failure:
+        sys.exit(str(failure))

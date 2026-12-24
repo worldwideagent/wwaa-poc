@@ -2,12 +2,47 @@
 
 from conftest import ClientFactory
 from openstay_host import FixtureState
+from openstay_host.inbox import _provenance, _shared_provenance
+from openstay_host.models import Event
 from test_act1_real_feed import _fresh, _hold, _published
 
 from tests.stubnode.act1 import fixture_digest
 
 _MISSING_OPERATION = "ab" * 64
 _SENT = "Door code sent · sealed to sam's key · static, not person-bound"
+_UNCHECKED_LEDGER = "reported by the ledger, not checked yet"
+
+
+def _ledger_event(*, verified: bool) -> Event:
+    return Event(
+        seq=1,
+        event_id="ledger-event",
+        kind="hold.updated",
+        operation_id=None,
+        episode_id=None,
+        verification="VERIFIED" if verified else "UNVERIFIED",
+        app_schema_cid="fixture:app-schema:openstay-act1:v1",
+        deadline=None,
+        counterparty_authority_id="ledger-sequencer",
+        counterparty_text="",
+        sender_authority_id="ledger-sequencer",
+        verified=verified,
+    )
+
+
+def test_ledger_provenance_reports_an_unchecked_event() -> None:
+    assert _provenance(_ledger_event(verified=False), None) == _UNCHECKED_LEDGER
+
+
+def test_ledger_provenance_keeps_the_checked_wording() -> None:
+    assert _provenance(_ledger_event(verified=True), None) == "from ledger, verified"
+
+
+def test_shared_ledger_provenance_uses_the_unchecked_wording_in_either_order() -> None:
+    checked = _ledger_event(verified=True)
+    unchecked = _ledger_event(verified=False)
+    for events in ((unchecked, checked), (checked, unchecked)):
+        assert _shared_provenance(events, None) == _UNCHECKED_LEDGER
 
 
 def _accept_and_seal(client_factory: ClientFactory, *, finalized_holds: bool):
@@ -20,7 +55,7 @@ def _accept_and_seal(client_factory: ClientFactory, *, finalized_holds: bool):
         episode_id=episode,
         term_cid=term_cid,
         sender_authority_id="sam",
-        payload={"max_total": "500391598"},
+        payload={"max_total": "500402792"},
     )
     stub.push_event(
         "operation.updated",
@@ -59,7 +94,8 @@ _STORY = (
     "Quote request received (from sam, verified)",
     "Quote issued",
     "Accepted quote (",
-    "Booking paid (both holds, from ledger, verified)",
+    # Both OPEN events arrive before the node checks a checkpoint.
+    "Booking paid (both holds, reported by the ledger, not checked yet)",
     _SENT,
     "Checkout co-signed",
     "Stay hold settled",
@@ -88,7 +124,7 @@ def _story_page(client_factory: ClientFactory) -> str:
         episode_id=fixture_digest(43),
         term_cid=term_cid,
         sender_authority_id="sam",
-        payload={"max_total": "500391598"},
+        payload={"max_total": "500402792"},
     )
     for hold_id, principal in (("h1", "400000000"), ("h2", "100000000")):
         stub.push_event(
@@ -97,6 +133,8 @@ def _story_page(client_factory: ClientFactory) -> str:
             sender_authority_id="ledger-sequencer",
             payload={"state": "OPEN", "hold_id": hold_id, "term_cid": term_cid, "principal_amount": principal},
         )
+        # The node has not checked a checkpoint for either open hold.
+        stub._events[-1]["verification"].update(verified=False, checkpoint_seq=None)
     stub.push_event(
         "operation.updated",
         term_cid=term_cid,
@@ -125,7 +163,7 @@ def _story_page(client_factory: ClientFactory) -> str:
         "hold.updated",
         term_cid=term_cid,
         sender_authority_id="ledger-sequencer",
-        payload={"state": "RELEASED", "hold_id": "h2", "term_cid": term_cid, "returned": "100033558"},
+        payload={"state": "RELEASED", "hold_id": "h2", "term_cid": term_cid, "returned": "100044747"},
     )
     stub.push_event(
         "episode.captured",
@@ -163,7 +201,7 @@ def test_stay_card_tells_the_story_and_collapses_node_noise(client_factory: Clie
     assert 'class="event-kind">Operation update' not in visible
     assert 'class="event-kind">Node event' not in visible
     assert _MISSING_STATUS not in visible
-    assert 'data-wwaa-amount="500.391598 KNC"' in visible
+    assert 'data-wwaa-amount="500.402792 KNC"' in visible
     assert 'data-wwaa-amount="400.000000 KNC"' in visible
     assert 'data-wwaa-amount="0.134292 KNC"' in visible
     assert page.count(_SENT) == 1
@@ -197,7 +235,7 @@ def test_release_button_stays_hidden_when_the_hold_event_is_released(client_fact
         "hold.updated",
         term_cid=term_cid,
         sender_authority_id="ledger-sequencer",
-        payload={"state": "RELEASED", "hold_id": "h2", "term_cid": term_cid, "returned": "100033558"},
+        payload={"state": "RELEASED", "hold_id": "h2", "term_cid": term_cid, "returned": "100044747"},
     )
     port._poll_once()
     released = client.get("/stays").text

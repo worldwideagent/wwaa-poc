@@ -9,12 +9,13 @@ Markdown register from its JSON source.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 DOCUMENT_PATHS = (
     "README.md",
@@ -26,16 +27,41 @@ DOCUMENT_PATHS = (
 MOBILE_REPORT = "docs/design/ACT1-MOBILE.md"
 MIGRATION = "docs/design/MIGRATION-5.6.md"
 CHECKOUT = "docs/design/CHECKOUT-5.6.md"
-SOURCE_PINS = {
-    "wwaa-spec": "af4baeabf8513842edb4bbfb9ea3acb21a863a7b",
-    "wwaa": "b1e6cb1d1dce2b01a604027f71ac1781d163a944",
-}
+PAYMENT_RACE = "docs/design/T17.md"
+WORKFLOW = "tools/ci/composition.yml"
+# The one place that names the compared sources. The payment race harness reads it too.
+PINS = json.loads((Path(__file__).resolve().parent / "ci/pins.json").read_text(encoding="utf-8"))
+SPECIFICATION_PINS = PINS["specification"]
+SOURCE_PINS = {"wwaa-spec": SPECIFICATION_PINS["v5.6"], "wwaa": PINS["sdk"]["revision"]}
 SOURCE_LINK_RE = re.compile(
-    r"https://github\.com/worldwideagent/(wwaa-spec|wwaa)/(?:tree|blob)/([^/\s)]+)"
+    r"https://github\.com/worldwideagent/(wwaa-spec|wwaa)/(?:tree|blob)/([^/\s)]+)(?:/docs/(v[0-9.]*[0-9]))?"
 )
+SDK_VERSION_RE = re.compile(r"`wwaa-sdk`\s+(\d+\.\d+\.\d+)")
+SDK_CHECKOUT_RE = re.compile(r"(?:checkout --detach|repository: worldwideagent/wwaa\s+ref:)\s+(\S+)")
+
+# The edition that the API contract cites comes from its OpenAPI snapshot.
+OPENAPI_SNAPSHOT = "protocol/schemas/openapi/local_agent_api.v1.openapi.json"
+SPEC_INDEX = "tools/ci/spec-index.json"
+CITING_SOURCES = (
+    "protocol/wwaa_services/agent_node/api_contract.py",
+    "protocol/wwaa_core/errors.py",
+    "sdk/wwaa_app_sdk/api.py",
+    "sdk/wwaa_app_sdk/client.py",
+    "sdk/wwaa_app_sdk/closure.py",
+    "sdk/wwaa_app_sdk/errors.py",
+    "sdk/wwaa_app_sdk/models.py",
+    "sdk/wwaa_app_sdk/poller.py",
+)
+_FOLIO = r"\d+[a-z]?(?:\s?[-\u2013]\s?\d+[a-z]?)?"
+FOLIOS_RE = re.compile(r"(?:\bpp?\.\s?|\bfolios?\s)(%s(?:(?:,\s|\sand\s)%s)*)" % (_FOLIO, _FOLIO))
+EDITION_FOLIOS_RE = re.compile(r"\b(v\d+(?:\.\d+)+) folios?\s\d")
+PAGE_RE = re.compile(r"\bpp?\.\s?\d")
+REQUIREMENT_RE = re.compile(r"(?<![A-Za-z-])(?!(?:SHA|AES|RFC|UTF|FIPS|ISO)-)([A-Z]{3,5})-(T?\d{2,3})\b")
+REQUIREMENT_RANGE_RE = re.compile(r"\b([A-Z]{3,5})-(T?)(\d{2,3})\s?[-\u2013]\s?(?:\1-)?T?(\d{2,3})\b")
+CURRENT_EDITION_RE = re.compile(r"\bcurrent\s+(?:WWAA\s+)?(v\d+(?:\.\d+)+)", re.IGNORECASE)
 OPTIONAL_DOCUMENT_PATHS = (
     "LICENSE", "BOUNDARIES.md", "CONTRIBUTING.md", "NOTICE", "TRADEMARKS.md",
-    MOBILE_REPORT, "docs/design/DELIVERY.md", MIGRATION, CHECKOUT,
+    MOBILE_REPORT, "docs/design/DELIVERY.md", MIGRATION, CHECKOUT, PAYMENT_RACE,
 )
 REGISTER_JSON = "docs/register/poc-dec.v1.json"
 REGISTER_MARKDOWN = "docs/register/POC-DEC.md"
@@ -177,7 +203,7 @@ def load_register(root: Path) -> Dict[str, Any]:
 
 
 def render_register(register: Mapping[str, Any]) -> str:
-    """Render the historical register. Its page citations belong to v5.3."""
+    """Render the historical register. Its page citations belong to v5.3 unless they name another edition."""
     entries = register.get("entries")
     if not isinstance(entries, list):
         raise ValueError("register entries must be a list")
@@ -189,7 +215,8 @@ def render_register(register: Mapping[str, Any]) -> str:
         "",
         "Statuses describe this branch: **built** has implementation evidence, **planned** is future "
         "work, and **decided** records a design decision without claiming its implementation. "
-        "Specification references are to the public draft WWAA v5.3 by page.",
+        "Specification references are to the public draft WWAA v5.3 by page, unless an entry names a "
+        "later edition.",
         "",
     ]
     for entry in entries:
@@ -352,17 +379,154 @@ def _check_checkout_references(
 
     pinned = set()
     for name in ("README.md", "ARCHITECTURE.md", "BOUNDARIES.md", "SECURITY.md",
-                 "LIMITATIONS_AND_RECONCILIATION.md", "docs/design/DELIVERY.md", MIGRATION, CHECKOUT):
+                 "LIMITATIONS_AND_RECONCILIATION.md", "docs/design/DELIVERY.md", MIGRATION, CHECKOUT,
+                 PAYMENT_RACE):
         for match in SOURCE_LINK_RE.finditer(documents.get(name, "")):
-            repo, revision = match.groups()
-            if revision != SOURCE_PINS[repo]:
-                errors.append("%s: expected %s revision %s, found %s" % (
-                    name, repo, SOURCE_PINS[repo], revision
-                ))
+            repo, revision, edition = match.groups()
+            expected = SOURCE_PINS[repo]
+            if repo == "wwaa-spec" and edition is not None:
+                expected = SPECIFICATION_PINS.get(edition, expected)
+            if revision != expected:
+                errors.append("%s: expected %s revision %s, found %s" % (name, repo, expected, revision))
             elif name == MIGRATION:
                 pinned.add(repo)
     for repo in sorted(SOURCE_PINS.keys() - pinned):
         errors.append("%s: missing pinned %s source link" % (MIGRATION, repo))
+
+
+def _check_sdk_pin(documents: Mapping[str, str], root: Path, errors: List[str]) -> None:
+    """Every place that names the public SDK checkout must name the pinned one."""
+    pin = PINS["sdk"]
+    texts = {name: documents[name] for name in (MIGRATION, PAYMENT_RACE) if name in documents}
+    if (root / WORKFLOW).is_file():
+        texts[WORKFLOW] = (root / WORKFLOW).read_text(encoding="utf-8")
+    for name, text in texts.items():
+        checkouts = SDK_CHECKOUT_RE.findall(text)
+        if not checkouts and name != MIGRATION:
+            errors.append("%s: missing the pinned SDK checkout %s" % (name, pin["revision"]))
+        for revision in checkouts:
+            if revision != pin["revision"]:
+                errors.append("%s: expected SDK checkout %s, found %s" % (name, pin["revision"], revision))
+        for version in SDK_VERSION_RE.findall(text):
+            if version != pin["version"]:
+                errors.append("%s: expected `wwaa-sdk` %s, found %s" % (name, pin["version"], version))
+
+
+def _folios(text: str) -> List[str]:
+    """Expand a list such as ``385-386, 459`` into single folio labels."""
+    found: List[str] = []
+    for part in re.split(r",\s|\sand\s", text):
+        ends = re.split(r"\s?[-\u2013]\s?", part)
+        if len(ends) == 2 and ends[0].isdigit() and ends[1].isdigit():
+            found.extend(str(number) for number in range(int(ends[0]), int(ends[1]) + 1))
+        else:
+            found.extend(ends)
+    return found
+
+
+def _specification_citations(
+    documents: Mapping[str, str], root: Path
+) -> Iterator[Tuple[str, int, List[str], List[str]]]:
+    """Yield file, line, requirement ids and folios for each sentence that cites a folio."""
+    texts = {name: text for name, text in documents.items() if name != REGISTER_MARKDOWN}
+    for name in CITING_SOURCES:
+        if (root / name).is_file():
+            texts[name] = (root / name).read_text(encoding="utf-8")
+    for name, text in texts.items():
+        for line_number, line in enumerate(text.splitlines(), 1):
+            for sentence in re.split(r"(?<=[a-z0-9)`])\.\s+(?=[A-Z`])|\s\|\s", line):
+                cited = [folio for match in FOLIOS_RE.finditer(sentence) for folio in _folios(match.group(1))]
+                if cited and "v5.3" not in sentence:
+                    ids = ["-".join(parts) for parts in REQUIREMENT_RE.findall(sentence)]
+                    yield name, line_number, ids, cited
+
+
+def _specification_edition(root: Path) -> Optional[str]:
+    path = root / OPENAPI_SNAPSHOT
+    if not path.is_file():
+        return None
+    edition = json.loads(path.read_text(encoding="utf-8"))["info"].get("x-specification-edition")
+    return edition if isinstance(edition, str) else ""
+
+
+def _check_specification_citations(documents: Mapping[str, str], root: Path, errors: List[str]) -> None:
+    """Resolve requirement ids and folios offline against the committed index of the edition."""
+    edition = _specification_edition(root)
+    if edition is None:
+        return
+    try:
+        index = json.loads((root / SPEC_INDEX).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        errors.append("cannot read %s: %s" % (SPEC_INDEX, exc))
+        return
+    if index["edition"] != edition or index["revision"] != SPECIFICATION_PINS.get(edition):
+        errors.append("%s: does not match the edition in %s: %s" % (SPEC_INDEX, OPENAPI_SNAPSHOT, edition))
+    folios = index["folios"]
+    for name, line, ids, cited in _specification_citations(documents, root):
+        unknown = [folio for folio in cited if folio not in folios]
+        if unknown:
+            errors.append("%s:%d: folio is not in %s: %s" % (name, line, SPEC_INDEX, ", ".join(unknown)))
+            continue
+        for requirement in ids:
+            if not any(requirement in folios[folio]["requirements"] for folio in cited):
+                errors.append("%s:%d: %s is not on folio %s" % (name, line, requirement, ", ".join(cited)))
+    for name in CITING_SOURCES:
+        path = root / name
+        if path.is_file():
+            _check_source_editions(name, path.read_text(encoding="utf-8"), edition, errors)
+    for name, text in documents.items():
+        for match in CURRENT_EDITION_RE.finditer(text):
+            if match.group(1) != edition:
+                errors.append("%s: calls %s current, but the edition is %s" % (name, match.group(1), edition))
+
+
+def _check_source_editions(name: str, text: str, edition: str, errors: List[str]) -> None:
+    """Code that ships to SDK users names the edition next to every folio."""
+    for line_number, line in enumerate(text.splitlines(), 1):
+        named = EDITION_FOLIOS_RE.findall(line)
+        if PAGE_RE.search(line) or len(named) != len(FOLIOS_RE.findall(line)):
+            errors.append("%s:%d: citation without an edition and folio" % (name, line_number))
+        for found in named:
+            if found != edition:
+                errors.append("%s:%d: cites %s instead of %s" % (name, line_number, found, edition))
+
+
+def _requirements_on(text: str) -> set[str]:
+    found = {"-".join(parts) for parts in REQUIREMENT_RE.findall(text)}
+    for prefix, kind, first, last in REQUIREMENT_RANGE_RE.findall(text):
+        for value in range(int(first), int(last) + 1):
+            found.add("%s-%s%0*d" % (prefix, kind, len(first), value))
+    return found
+
+
+def build_specification_index(root: Path, specification: Path) -> Dict[str, Any]:
+    """Look up the folios that this repository cites in the Markdown edition of the specification."""
+    raw = specification.read_bytes()
+    pages: Dict[str, List[str]] = {}
+    folio = ""
+    for line in raw.decode("utf-8").splitlines():
+        anchor = re.search(r'<a id="page-(\d+[a-z]?)"', line)
+        if anchor:
+            folio = anchor.group(1)
+            pages[folio] = []
+        elif folio:
+            pages[folio].append(line)
+    entries: Dict[str, Dict[str, Any]] = {}
+    for name, line_number, ids, cited in _specification_citations(_documents(root, []), root):
+        for number in cited:
+            if number not in pages:
+                raise ValueError("%s:%d: the specification has no folio %s" % (name, line_number, number))
+            title = next((row.lstrip("# ") for row in pages[number] if row.startswith("#")), "")
+            entry = entries.setdefault(number, {"title": title, "requirements": []})
+            present = _requirements_on("\n".join(pages[number])) & set(ids)
+            entry["requirements"] = sorted(set(entry["requirements"]) | present)
+    edition = _specification_edition(root) or ""
+    return {
+        "edition": edition,
+        "revision": SPECIFICATION_PINS.get(edition),
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "folios": entries,
+    }
 
 
 def _without_quoted_requirements(text: str) -> str:
@@ -700,6 +864,8 @@ def check_repository(root: Path) -> CheckReport:
     _check_affiliation(documents, errors)
     _check_addresses_and_paths(documents, errors)
     _check_checkout_references(documents, root, errors)
+    _check_sdk_pin(documents, root, errors)
+    _check_specification_citations(documents, root, errors)
     _check_ruling_disclosures(documents, root, errors)
     _check_stack_consistency(documents, root, errors)
     _check_act1_claims(documents, root, errors)
@@ -711,7 +877,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument("--write-register", action="store_true")
+    parser.add_argument(
+        "--write-spec-index", type=Path, metavar="MARKDOWN",
+        help="rebuild %s from the Markdown edition of the specification" % SPEC_INDEX,
+    )
     args = parser.parse_args(argv)
+    if args.write_spec_index:
+        try:
+            index = build_specification_index(args.root, args.write_spec_index)
+        except (OSError, ValueError) as exc:
+            print("docs-check: %s" % exc, file=sys.stderr)
+            return 1
+        text = json.dumps(index, indent=2, sort_keys=True) + "\n"
+        (args.root / SPEC_INDEX).write_text(text, encoding="utf-8")
     if args.write_register:
         try:
             register = load_register(args.root)

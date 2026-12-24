@@ -943,7 +943,7 @@ def test_r3_act1_end_to_end_and_ruling15_counters(cluster: NodeTestCluster) -> N
     cluster.ensure_sam_buyer_mandate()
     pinned = _pin_and_quote_terms(cluster, suffix="act1-r3")
 
-    # Sam DISCOVER -> Alex QUOTE_ACCEPT -> PAY_HOLD (golden lock 500_391_598) -> Alex SEALED -> Sam OPEN -> OBSERVE pair.
+    # Sam DISCOVER -> Alex QUOTE_ACCEPT -> PAY_HOLD (golden lock 500_402_792) -> Alex SEALED -> Sam OPEN -> OBSERVE pair.
     disc = cluster.sam.app_client.submit_draft(
         DraftIntentRequest(
             proposal_id="r3-act1-disc",
@@ -988,11 +988,11 @@ def test_r3_act1_end_to_end_and_ruling15_counters(cluster: NodeTestCluster) -> N
     assert pay.stage is Stage.CONFIRMED
     holds = {h.hold_id: h for h in cluster.sam.app_client.list_holds().holds}
     assert parse_amount(holds["hold-act1-primary"].locked_amount) == 400_313_278
-    assert parse_amount(holds["hold-act1-secondary"].locked_amount) == 100_078_320
+    assert parse_amount(holds["hold-act1-secondary"].locked_amount) == 100_089_514
     assert (
         parse_amount(holds["hold-act1-primary"].locked_amount)
         + parse_amount(holds["hold-act1-secondary"].locked_amount)
-        == 500_391_598
+        == 500_402_792
     )
 
     sealed = cluster.alex.app_client.create_sealed(

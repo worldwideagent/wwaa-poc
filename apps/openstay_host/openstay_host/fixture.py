@@ -241,7 +241,7 @@ class InMemoryHostDataPort:
             revision="fixture-r1",
             memory_status=None,
             term_cid=_TERM_REFERENCE if self._at_least(FixtureState.PUBLISHED) else None,
-            all_in_total=_display("500.391598 KNC", _TERMS_ROUTE, "/all_in_total/amount_display"),
+            all_in_total=_display("500.402792 KNC", _TERMS_ROUTE, "/all_in_total/amount_display"),
             published=self._at_least(FixtureState.PUBLISHED),
             has_mandate=self._has_mandate,
         )
@@ -324,7 +324,7 @@ class InMemoryHostDataPort:
                     counterparty_authority_id="fixture:authority:sam",
                     counterparty_text="Accepted quote · waiting for final hold confirmation",
                     term_cid=_TERM_REFERENCE,
-                    payload={"max_total_display": "500.391598 KNC"},
+                    payload={"max_total_display": "500.402792 KNC"},
                 )
             )
         if self._at_least(FixtureState.HOLD_UNKNOWN):
@@ -341,7 +341,7 @@ class InMemoryHostDataPort:
                     counterparty_authority_id="fixture:authority:sam",
                     counterparty_text="Hold update for the accepted quote",
                     sender_authority_id="ledger-sequencer",
-                    verified=True,
+                    verified=False,
                     term_cid=_TERM_REFERENCE,
                     payload={
                         "principal_amount_display": "400.000000 KNC",
@@ -494,8 +494,8 @@ class InMemoryHostDataPort:
                     payload={
                         "hold_id": "hold-act1-refundable",
                         "state": "RELEASED",
-                        "returned_display": "100.033558 KNC",
-                        "payer_net_cost_display": "400.179054 KNC",
+                        "returned_display": "100.044747 KNC",
+                        "payer_net_cost_display": "400.179059 KNC",
                     },
                 )
             )
@@ -527,7 +527,7 @@ class InMemoryHostDataPort:
                     sub_state="PENDING",
                     reasons=("EFFECT_UNKNOWN",),
                     exposure=_display(
-                        "500.391598 KNC",
+                        "500.402792 KNC",
                         "GET /agent/v1/operations/op-act1-hold",
                         "/exposure/0/amount_display",
                     ),
@@ -625,7 +625,7 @@ class InMemoryHostDataPort:
         self.terms_requests.append((draft, operation_key))
         return Terms(
             term_cid=_TERM_REFERENCE,
-            all_in_total=_display("500.391598 KNC", _TERMS_ROUTE, "/all_in_total/amount_display"),
+            all_in_total=_display("500.402792 KNC", _TERMS_ROUTE, "/all_in_total/amount_display"),
         )
 
     def publish_recipients(self) -> tuple[str, ...]:
@@ -639,7 +639,7 @@ class InMemoryHostDataPort:
         self.terms_requests.append((draft, operation_key))
         return Terms(
             term_cid=_TERM_REFERENCE,
-            all_in_total=_display("500.391598 KNC", _TERMS_ROUTE, "/all_in_total/amount_display"),
+            all_in_total=_display("500.402792 KNC", _TERMS_ROUTE, "/all_in_total/amount_display"),
         )
 
     def submit_draft(self, draft: DraftIntent, *, operation_key: str) -> Operation:
@@ -711,7 +711,7 @@ class InMemoryHostDataPort:
             HoldView(
                 hold_id="hold-act1-refundable",
                 term_cid=_TERM_REFERENCE,
-                amount=_display("100.078320 KNC", _HOLDS_ROUTE, "/holds/1/locked_amount_display"),
+                amount=_display("100.089514 KNC", _HOLDS_ROUTE, "/holds/1/locked_amount_display"),
                 state=refund_state,
                 release_label="24 hours after the stay ends",
                 role_label=hold_role(terms[1].default_action, terms[1].settle_slot),
@@ -763,7 +763,7 @@ class InMemoryHostDataPort:
                 LienView(
                     lien_id="lien-act1-refundable",
                     hold_id="hold-act1-refundable",
-                    amount=_display("0.078382 KNC", _BALANCES_ROUTE, "/balances/3/live_display"),
+                    amount=_display("0.089595 KNC", _BALANCES_ROUTE, "/balances/3/live_display"),
                     state="RELEASED" if self._at_least(FixtureState.RELEASED) else "ACTIVE",
                 ),
             )

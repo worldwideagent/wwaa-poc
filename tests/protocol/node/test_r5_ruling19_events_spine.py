@@ -171,8 +171,8 @@ def test_r5_item1_event_feed_display_twins_on_act1(cluster: NodeTestCluster) -> 
     # Alex's notice.acceptance event carries max_total_display.
     alex_events = cluster.alex.app_client.get_events(limit=200).events
     acc_ev = next(ev for ev in alex_events if ev.kind == "notice.acceptance")
-    assert acc_ev.payload["max_total"] == "500391598"
-    assert acc_ev.payload["max_total_display"] == format_display(500_391_598, FIXTURE_ASSET_ID)
+    assert acc_ev.payload["max_total"] == "500402792"
+    assert acc_ev.payload["max_total_display"] == format_display(500_402_792, FIXTURE_ASSET_ID)
 
     # +72h co-signed OBSERVE -> hold.updated SETTLED with payee_amount/demurrage/rebate display twins.
     cluster.advance_clock(72)

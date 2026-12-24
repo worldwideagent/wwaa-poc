@@ -40,6 +40,7 @@ CompletenessLabel = Literal[
     "MISSING_WITNESS",
     "UNKNOWN_SOURCE",
 ]
+COVERAGE_BREACH = "COVERAGE_BREACH"
 
 
 class NodeMeta(BaseModel):
@@ -133,6 +134,16 @@ class BalanceView(BaseModel):
     live_micro: AmountView
 
 
+class OpenClaimView(BaseModel):
+    """What one account is still owed after a coverage breach."""
+
+    model_config = ConfigDict(frozen=True)
+
+    owed_to: str
+    amount_micro: AmountView
+    secured_micro: AmountView
+
+
 class HoldView(BaseModel):
     """Escrow hold entry from GET /agent/v1/holds."""
 
@@ -153,6 +164,12 @@ class HoldView(BaseModel):
     state: str
     max_hold_epochs: int
     dispute_id: str | None = None
+    open_claims: list[OpenClaimView] = Field(default_factory=list)
+
+    @property
+    def breached(self) -> bool:
+        """The hold closed with less than it owed. It is neither settled nor returned."""
+        return self.state == COVERAGE_BREACH
 
 
 class ApprovalHandoff(BaseModel):
@@ -217,6 +234,15 @@ class OperationView(BaseModel):
     reconcilable: bool = False
 
 
+class NamedAmount(BaseModel):
+    """One node-written amount with a plain name beside it."""
+
+    model_config = ConfigDict(frozen=True)
+
+    label: str
+    amount_micro: AmountView
+
+
 class EventItem(BaseModel):
     """Single item from GET /agent/v1/events."""
 
@@ -232,6 +258,7 @@ class EventItem(BaseModel):
     summary: str
     counterparty_text: str | None = None
     counterparty_label: str = "from host, unverified"
+    amounts: list[NamedAmount] = Field(default_factory=list)
 
 
 class EventFeedPage(BaseModel):
@@ -407,6 +434,8 @@ class ReceiptView(BaseModel):
     demurrage_to_commons_micro: AmountView | None
     net_guest_cost_micro: AmountView
     line_items: list[ReceiptLineItem]
+    breached: bool = False
+    breached_holds: list[HoldView] = Field(default_factory=list)
     bom: SpineBomView
 
 
@@ -442,6 +471,7 @@ class StayView(BaseModel):
     checkout_block_seq: int | None = None
     sealed_id: str | None = None
     receipt_id: str | None = None
+    breached_holds: list[HoldView] = Field(default_factory=list)
 
 
 class DisputeView(BaseModel):
@@ -594,7 +624,7 @@ class NomadNodePort(Protocol):
         self, operation_id: str, *, idempotency_key: str
     ) -> OperationView: ...
 
-    def get_events(self, *, cursor: str | None = None, limit: int = 50) -> EventFeedPage: ...
+    def get_events(self, *, cursor: str | None = None) -> EventFeedPage: ...
 
     def submit_bundle_import(
         self, bundle_payload: str, *, idempotency_key: str

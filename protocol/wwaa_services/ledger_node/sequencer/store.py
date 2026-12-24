@@ -171,7 +171,11 @@ class StoredPendingProposal:
 
 
 class SequencerStore:
-    """SQLite persistence layer for sequencer finalised state and pending proposal."""
+    """SQLite persistence layer for sequencer finalised state and pending proposal.
+
+    All threads share its connection, and it has no lock of its own. Once it is
+    constructed, ``SequencerService`` uses it, and the journal, only under ``_state_lock``.
+    """
 
     def __init__(self, path: Path | str) -> None:
         self.path = Path(path)

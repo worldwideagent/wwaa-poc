@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -132,6 +133,38 @@ def _toposort_schemas(schemas: Dict[str, Dict[str, Any]]) -> Tuple[List[str], Li
     return enums, ordered_models
 
 
+def _reachable(schemas: Dict[str, Dict[str, Any]], roots: Set[str]) -> Set[str]:
+    found: Set[str] = set()
+    pending = list(roots)
+    while pending:
+        name = pending.pop()
+        if name in found:
+            continue
+        found.add(name)
+        refs: Set[str] = set()
+        _collect_refs(schemas[name], refs)
+        pending.extend(refs)
+    return found
+
+
+def _models_by_direction(openapi_doc: Dict[str, Any]) -> Tuple[Set[str], Set[str]]:
+    """Return the schemas an application sends and the schemas it receives."""
+    sent: Set[str] = set()
+    received: Set[str] = set()
+    for path_item in openapi_doc.get("paths", {}).values():
+        for method in HTTP_METHODS:
+            operation = path_item.get(method, {})
+            _collect_refs(operation.get("requestBody", {}), sent)
+            _collect_refs(operation.get("responses", {}), received)
+    schemas = openapi_doc["components"]["schemas"]
+    return _reachable(schemas, sent), _reachable(schemas, received)
+
+
+def _with_read_models(type_expr: str, shared: Set[str]) -> str:
+    """Name the read variant of every model that is both sent and received."""
+    return re.sub(r"\w+", lambda m: m.group(0) + "Read" if m.group(0) in shared else m.group(0), type_expr)
+
+
 def _is_null_schema(schema: Dict[str, Any]) -> bool:
     return schema.get("type") == "null"
 
@@ -213,8 +246,10 @@ def _format_field_line(
     prop_name: str,
     prop_schema: Dict[str, Any],
     is_required: bool,
+    shared: Set[str] = frozenset(),  # type: ignore[assignment]
 ) -> str:
     type_expr, constraints, is_nullable = _schema_to_type_and_constraints(prop_schema)
+    type_expr = _with_read_models(type_expr, shared)
     has_default = "default" in prop_schema
     default_val = prop_schema.get("default")
 
@@ -275,13 +310,10 @@ _EVENT_KIND_ORDER = (
 )
 
 
-def _needs_model_validator(schemas: Dict[str, Dict[str, Any]]) -> bool:
-    for name, defn in schemas.items():
-        if defn.get("dependentRequired"):
-            return True
-        if name == "AgentEvent" and "oneOf" in defn:
-            return True
-    return False
+def _event_kind_type(schemas: Dict[str, Dict[str, Any]]) -> str:
+    agent = schemas.get("AgentEvent", {})
+    kinds = _ordered_event_kinds(agent, schemas) if "oneOf" in agent else []
+    return "Literal[" + ", ".join(repr(kind) for kind in kinds) + "]" if kinds else "str"
 
 
 def _ordered_event_kinds(agent: Dict[str, Any], schemas: Dict[str, Dict[str, Any]]) -> List[str]:
@@ -343,7 +375,8 @@ def _agent_event_lines(defn: Dict[str, Any], schemas: Dict[str, Dict[str, Any]])
 
     The snapshot types amount-bearing kinds as a ``oneOf`` on ``kind``. Apps
     read ``payload`` with ``dict.get``, so the generated class validates the
-    matching payload model and stores the result as a dict.
+    matching payload model and stores the result as a dict. The payload of a
+    kind this SDK does not know is passed on unchecked.
     """
     lines: List[str] = []
     pairs = _amount_payload_pairs(defn, schemas)
@@ -358,15 +391,14 @@ def _agent_event_lines(defn: Dict[str, Any], schemas: Dict[str, Dict[str, Any]])
     branch = schemas[_ref_name(defn["oneOf"][0]["$ref"])]
     props: Dict[str, Dict[str, Any]] = branch.get("properties", {})
     required = set(branch.get("required", ()))
-    kinds = _ordered_event_kinds(defn, schemas)
-    kind_literal = "Literal[" + ", ".join(repr(kind) for kind in kinds) + "]"
     lines.append("")
-    lines.append("class AgentEvent(_StrictSdkModel):")
+    lines.append("class AgentEvent(_ResponseSdkModel):")
     lines.append("    %s" % (first_line.__repr__(),))
     lines.append("")
     for prop_name in props:
         if prop_name == "kind":
-            lines.append("    kind: %s" % kind_literal)
+            # A newer node may add kinds. The application must see them to move its cursor on.
+            lines.append("    kind: str")
             continue
         if prop_name == "payload":
             lines.append("    payload: dict[str, Any] = Field(default_factory=dict)")
@@ -400,14 +432,67 @@ def _agent_event_lines(defn: Dict[str, Any], schemas: Dict[str, Dict[str, Any]])
     return lines
 
 
+# Reason codes only explain a decision, so an unknown one keeps its text. The
+# decision, stage and action vocabularies stay closed: an unknown value there
+# must stop the caller.
+_OPEN_ENUMS = ("ReasonCode",)
+_OPEN_ENUM_LINES = [
+    "",
+    "    @classmethod",
+    "    def _missing_(cls, value: object) -> ReasonCode | None:",
+    '        """Keep the text of a code that a newer node added."""',
+    "        if not isinstance(value, str):",
+    "            return None",
+    "        member = str.__new__(cls, value)",
+    "        member._name_ = value",
+    "        member._value_ = value",
+    "        return member",
+]
+
+
+def _model_lines(name: str, defn: Dict[str, Any], base: str, shared: Set[str]) -> List[str]:
+    doc = defn.get("description") or f"Generated model {name}."
+    lines = ["", f"class {name}({base}):", f"    {doc.strip().splitlines()[0]!r}", ""]
+    props: Dict[str, Dict[str, Any]] = defn.get("properties", {})
+    required = set(defn.get("required", ()))
+    for prop_name in props:
+        lines.append(_format_field_line(prop_name, props[prop_name], prop_name in required, shared))
+    if not props:
+        lines.append("    pass")
+    if defn.get("dependentRequired"):
+        lines.extend(_dependent_required_lines(defn["dependentRequired"]))
+    lines.append("")
+    return lines
+
+
+def _read_model_lines(name: str, defn: Dict[str, Any], shared: Set[str]) -> List[str]:
+    """A model that is also sent keeps its strict class. Responses use this open subclass."""
+    lines = [
+        "",
+        f"class {name}Read({name}, _ResponseSdkModel):",
+        f"    '``{name}`` as received. Members that a newer node adds are ignored.'",
+        "",
+        "    model_config = ConfigDict(extra='ignore', from_attributes=True)",
+    ]
+    props: Dict[str, Dict[str, Any]] = defn.get("properties", {})
+    required = set(defn.get("required", ()))
+    for prop_name in props:
+        strict = _format_field_line(prop_name, props[prop_name], prop_name in required)
+        read = _format_field_line(prop_name, props[prop_name], prop_name in required, shared)
+        if read != strict:
+            lines.append(read)
+    lines.append("")
+    return lines
+
+
 def generate_models_py(openapi_doc: Dict[str, Any]) -> str:
     """Generate ``sdk/wwaa_app_sdk/models.py`` from the OpenAPI snapshot."""
     schemas: Dict[str, Dict[str, Any]] = openapi_doc.get("components", {}).get("schemas", {})
     enums, models = _toposort_schemas(schemas)
     capabilities = tuple(openapi_doc.get("x-wwaa-capabilities", ()))
-    pydantic_import = "from pydantic import BaseModel, ConfigDict, Field"
-    if _needs_model_validator(schemas):
-        pydantic_import += ", model_validator"
+    edition = openapi_doc["info"]["x-specification-edition"]
+    sent, received = _models_by_direction(openapi_doc)
+    shared = (sent & received) - set(enums)
 
     lines: List[str] = [
         '"""Generated Pydantic v2 models for the Local Agent API v1.',
@@ -422,15 +507,38 @@ def generate_models_py(openapi_doc: Dict[str, Any]) -> str:
         "from enum import Enum",
         "from typing import Any, Literal",
         "",
-        pydantic_import,
+        "from pydantic import BaseModel, ConfigDict, Field, model_validator",
         "",
         f"CAPABILITIES: tuple[str, ...] = {capabilities!r}",
+        "# The edition of the WWAA specification that this API follows in part. Not a conformance claim.",
+        f"SPECIFICATION_EDITION = {edition!r}",
         "",
         "",
         "class _StrictSdkModel(BaseModel):",
-        '    """Base for closed API models; rejects unexpected keys."""',
+        '    """Base for request models; refuses members the node does not define."""',
         "",
         '    model_config = ConfigDict(extra="forbid")',
+        "",
+        "",
+        "class _ResponseSdkModel(BaseModel):",
+        '    """Base for response models; ignores members that a newer node may add.',
+        "",
+        "    A member that must be understood is named in ``critical_extensions``. This",
+        "    SDK implements none, so it refuses a response that names one.",
+        '    """',
+        "",
+        '    model_config = ConfigDict(extra="ignore")',
+        "",
+        '    @model_validator(mode="before")',
+        "    @classmethod",
+        "    def _refuse_critical_extensions(cls, data: Any) -> Any:",
+        '        if isinstance(data, dict) and data.get("critical_extensions"):',
+        '            raise ValueError("unsupported critical extensions: %s" % (data["critical_extensions"],))',
+        "        return data",
+        "",
+        "",
+        "# Event kinds of this API version. ``AgentEvent.kind`` may also hold a newer one.",
+        f"EventKind = {_event_kind_type(schemas)}",
         "",
     ]
 
@@ -445,6 +553,8 @@ def generate_models_py(openapi_doc: Dict[str, Any]) -> str:
         for val in defn["enum"]:
             member = _enum_member_name(str(val))
             lines.append(f"    {member} = {val!r}")
+        if name in _OPEN_ENUMS:
+            lines.extend(_OPEN_ENUM_LINES)
         lines.append("")
 
     for name in models:
@@ -452,25 +562,16 @@ def generate_models_py(openapi_doc: Dict[str, Any]) -> str:
         if name == "AgentEvent" and "oneOf" in defn:
             lines.extend(_agent_event_lines(defn, schemas))
             continue
-        doc = defn.get("description") or f"Generated model {name}."
-        first_line = doc.strip().splitlines()[0]
-        base = "_StrictSdkModel" if defn.get("additionalProperties") is False else "BaseModel"
-        lines.append("")
-        lines.append(f"class {name}({base}):")
-        lines.append(f"    {first_line!r}")
-        lines.append("")
-        props: Dict[str, Dict[str, Any]] = defn.get("properties", {})
-        required = set(defn.get("required", ()))
-        if not props:
-            lines.append("    pass")
-        else:
-            for prop_name in props:
-                lines.append(_format_field_line(prop_name, props[prop_name], prop_name in required))
-        if defn.get("dependentRequired"):
-            lines.extend(_dependent_required_lines(defn["dependentRequired"]))
-        lines.append("")
+        # A schema no route uses is treated as something an application might send.
+        if name in received and name not in sent:
+            lines.extend(_model_lines(name, defn, "_ResponseSdkModel", shared))
+            continue
+        lines.extend(_model_lines(name, defn, "_StrictSdkModel", set()))
+        if name in shared:
+            lines.extend(_read_model_lines(name, defn, shared))
 
-    all_exports = ["CAPABILITIES", *enums, *models]
+    read_models = [f"{name}Read" for name in models if name in shared]
+    all_exports = ["CAPABILITIES", "EventKind", *enums, *models, *read_models]
     lines.append("")
     lines.append("__all__ = [")
     for item in all_exports:
@@ -515,6 +616,111 @@ def _param_type_expr(param: Dict[str, Any]) -> str:
     return type_expr
 
 
+_SENDER_LINES = '''\
+_Model = TypeVar("_Model", bound=BaseModel)
+
+# The node answers a long poll shortly after ``wait_ms``, so the read may take this much longer.
+_LONG_POLL_MARGIN_SECONDS = 5.0
+
+# Every other transport failure can happen after the node has received the request.
+_NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol)
+
+
+class GeneratedApi:
+    """Low-level typed caller for every operationId in Local Agent API v1."""
+
+    def __init__(
+        self,
+        http_client: httpx.Client,
+        error_factory: Callable[[httpx.Response], Exception],
+        *,
+        base_url: str = "",
+        headers: dict[str, str] | None = None,
+        timeout: Any = httpx.USE_CLIENT_DEFAULT,
+    ) -> None:
+        self._http = http_client
+        self._error_factory = error_factory
+        self._base_url = base_url
+        self._headers = httpx.Headers(headers)
+        self._timeout = timeout
+
+    def _timeout_for(self, wait_ms: int | None) -> Any:
+        if not wait_ms:
+            return self._timeout
+        given = self._http.timeout if self._timeout is httpx.USE_CLIENT_DEFAULT else httpx.Timeout(self._timeout)
+        if given.read is None:
+            return given
+        read = max(given.read, wait_ms / 1000 + _LONG_POLL_MARGIN_SECONDS)
+        return httpx.Timeout(connect=given.connect, read=read, write=given.write, pool=given.pool)
+
+    def _send(
+        self,
+        operation: str,
+        response_model: type[_Model],
+        method: str,
+        path: str,
+        *,
+        expected_statuses: tuple[int, ...],
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        json_body: dict[str, Any] | None = None,
+        content: bytes | None = None,
+        operation_id: str | None = None,
+        wait_ms: int | None = None,
+    ) -> _Model:
+        """Send one request and return its checked body.
+
+        A write that may have reached the node and has no usable answer raises
+        ``OutcomeUnknown``. A read raises the ``httpx`` error unchanged.
+        """
+        is_write = method != "GET"
+
+        def unknown(why: str, response: httpx.Response | None = None) -> OutcomeUnknown:
+            proposal = json_body.get("proposal_id") if json_body else None
+            named = operation_named_in(response) if response is not None else None
+            return OutcomeUnknown(
+                operation=operation,
+                why=why,
+                status_code=response.status_code if response is not None else 0,
+                idempotency_key=(headers or {}).get("Idempotency-Key"),
+                proposal_id=proposal if isinstance(proposal, str) else None,
+                operation_id=operation_id or named,
+            )
+
+        merged = httpx.Headers(self._headers)
+        merged.update(headers)
+        try:
+            response = self._http.request(
+                method,
+                f"{self._base_url}{path}",
+                params=params,
+                headers=merged,
+                json=json_body,
+                content=content,
+                timeout=self._timeout_for(wait_ms),
+                auth=None,
+                follow_redirects=False,
+            )
+        except httpx.RequestError as exc:
+            if not is_write:
+                raise
+            if isinstance(exc, _NOT_SENT):
+                raise NodeUnreachable(operation=operation) from exc
+            raise unknown(f"no complete answer ({type(exc).__name__})") from exc
+        if response.status_code in expected_statuses:
+            try:
+                return response_model.model_validate(response.json())
+            except ValueError as exc:
+                if not is_write:
+                    raise
+                raise unknown("the answer could not be read", response) from exc
+        error = self._error_factory(response)
+        if is_write and outcome_is_unclear(response, error):
+            why = f"HTTP {response.status_code} without a refusal from the node"
+            raise unknown(why, response) from error
+        raise error'''.splitlines()
+
+
 def generate_api_py(openapi_doc: Dict[str, Any]) -> str:
     """Generate ``sdk/wwaa_app_sdk/api.py`` covering every operationId in the snapshot."""
     paths: Dict[str, Dict[str, Any]] = openapi_doc.get("paths", {})
@@ -547,17 +753,19 @@ def generate_api_py(openapi_doc: Dict[str, Any]) -> str:
         "",
         "DO NOT EDIT BY HAND. Regenerate with ``python3 tools/gen_sdk.py``.",
         "Source: ``sdk/wwaa_app_sdk/openapi/local_agent_api.v1.openapi.json``.",
-        "Imports only the standard library, httpx and generated SDK models.",
+        "Imports only the standard library, httpx and SDK modules.",
         '"""',
         "",
         "from __future__ import annotations",
         "",
         "from collections.abc import Callable",
-        "from typing import Any, Literal",
+        "from typing import Any, Literal, TypeVar",
         "from urllib.parse import quote",
         "",
         "import httpx",
+        "from pydantic import BaseModel",
         "",
+        "from wwaa_app_sdk.errors import NodeUnreachable, OutcomeUnknown, operation_named_in, outcome_is_unclear",
         "from wwaa_app_sdk.models import (",
     ]
     for model in sorted_imports:
@@ -575,38 +783,7 @@ def generate_api_py(openapi_doc: Dict[str, Any]) -> str:
         [
             "}",
             "",
-            "",
-            "class GeneratedApi:",
-            '    """Low-level typed caller for every operationId in Local Agent API v1."""',
-            "",
-            "    def __init__(",
-            "        self,",
-            "        http_client: httpx.Client,",
-            "        error_factory: Callable[[httpx.Response], Exception],",
-            "    ) -> None:",
-            "        self._http = http_client",
-            "        self._error_factory = error_factory",
-            "",
-            "    def _send(",
-            "        self,",
-            "        method: str,",
-            "        path: str,",
-            "        *,",
-            "        expected_statuses: tuple[int, ...],",
-            "        params: dict[str, Any] | None = None,",
-            "        headers: dict[str, str] | None = None,",
-            "        json_body: dict[str, Any] | None = None,",
-            "    ) -> httpx.Response:",
-            "        response = self._http.request(",
-            "            method,",
-            "            path,",
-            "            params=params,",
-            "            headers=headers,",
-            "            json=json_body,",
-            "        )",
-            "        if response.status_code not in expected_statuses:",
-            "            raise self._error_factory(response)",
-            "        return response",
+            *_SENDER_LINES,
         ]
     )
 
@@ -675,15 +852,20 @@ def generate_api_py(openapi_doc: Dict[str, Any]) -> str:
         else:
             lines.append("        payload = None")
 
-        lines.append("        response = self._send(")
+        lines.append("        return self._send(")
+        lines.append(f"            {op_id!r},")
+        lines.append(f"            {resp_model},")
         lines.append(f"            {method_upper!r},")
         lines.append("            path,")
         lines.append(f"            expected_statuses={success_codes!r},")
         lines.append("            params=query,")
         lines.append("            headers=headers,")
         lines.append("            json_body=payload,")
+        if any(p["name"] == "operation_id" for p in path_params):
+            lines.append("            operation_id=operation_id,")
+        if any(p["name"] == "wait_ms" for p in query_params):
+            lines.append("            wait_ms=wait_ms,")
         lines.append("        )")
-        lines.append(f"        return {resp_model}.model_validate(response.json())")
 
     lines.append("")
     lines.append('__all__ = ["GeneratedApi", "OPERATIONS"]')

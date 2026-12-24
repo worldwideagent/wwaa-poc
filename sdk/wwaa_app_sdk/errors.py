@@ -7,6 +7,8 @@ importing any protocol package.
 
 from __future__ import annotations
 
+import json
+
 import httpx
 from pydantic import ValidationError
 
@@ -14,7 +16,7 @@ from wwaa_app_sdk.models import ProblemDetail, ReasonCode
 
 
 class AgentApiError(Exception):
-    """Base error raised when the Local Agent API answers with a non-2xx status."""
+    """Base error for a request to the Local Agent API that did not succeed."""
 
     def __init__(
         self,
@@ -102,47 +104,115 @@ ERROR_CLASS_BY_CODE: dict[str, type[AgentApiError]] = {
 }
 
 
-def error_from_response(response: httpx.Response) -> AgentApiError:
-    """Decode an error HTTP response into the matching typed ``AgentApiError`` subclass."""
-    problem: ProblemDetail | None = None
-    try:
-        raw = response.json()
-    except ValueError:
-        raw = None
+class NodeUnreachable(AgentApiError):
+    """The write was not sent, because no connection to the node could be opened. Nothing happened."""
 
-    if isinstance(raw, dict):
-        try:
-            problem = ProblemDetail.model_validate(raw)
-        except ValidationError:
-            problem = None
-
-    if problem is not None:
-        cls = ERROR_CLASS_BY_CODE.get(problem.code, AgentApiError)
-        return cls(
-            status_code=response.status_code,
-            code=problem.code,
-            title=problem.title,
-            detail=problem.detail,
-            reason_codes=tuple(problem.reason_codes),
-            operation_id=problem.operation_id,
-            retryable=problem.retryable,
-            evidence_ref=problem.evidence_ref,
-            instance=problem.instance,
-            problem=problem,
+    def __init__(self, *, operation: str) -> None:
+        self.operation = operation
+        super().__init__(
+            status_code=0,
+            code="NODE_UNREACHABLE",
+            title="Node Unreachable",
+            detail=f"{operation} was not sent: the node cannot be reached. It is safe to try again.",
+            retryable=True,
         )
 
-    fallback_code = "HTTP_ERROR"
-    if isinstance(raw, dict) and isinstance(raw.get("code"), str):
-        fallback_code = raw["code"]
-    cls = ERROR_CLASS_BY_CODE.get(fallback_code, AgentApiError)
+
+class OutcomeUnknown(AgentApiError):
+    """The write may have reached the node, and no usable answer came back.
+
+    Do not treat this as a refusal and do not start a new operation. Read the
+    operation by ``operation_id``, or find it by ``proposal_id``. Sending the
+    same body with the same ``idempotency_key`` returns the stored answer.
+    ``status_code`` is 0 when no HTTP status was received.
+    """
+
+    def __init__(
+        self,
+        *,
+        operation: str,
+        why: str,
+        status_code: int = 0,
+        idempotency_key: str | None = None,
+        proposal_id: str | None = None,
+        operation_id: str | None = None,
+    ) -> None:
+        self.operation = operation
+        self.idempotency_key = idempotency_key
+        self.proposal_id = proposal_id
+        super().__init__(
+            status_code=status_code,
+            code="OUTCOME_UNKNOWN",
+            title="Outcome Unknown",
+            detail=(
+                f"{operation} may have been carried out: {why}. "
+                "Read its status before you do anything else."
+            ),
+            operation_id=operation_id,
+            retryable=False,
+        )
+
+
+def _text(value: object) -> str | None:
+    return value if isinstance(value, str) and value else None
+
+
+def error_from_response(response: httpx.Response, *, secret: str | None = None) -> AgentApiError:
+    """Decode an error HTTP response into the matching typed ``AgentApiError`` subclass.
+
+    Every readable member is kept when the body as a whole does not match the
+    schema. Only the node can call a request retryable. ``secret`` is removed
+    from all text, because a proxy may repeat the request in its error page.
+    """
+    body = response.text
+    if secret:
+        body = body.replace(secret, "<redacted>")
+    try:
+        raw = json.loads(body)
+    except ValueError:
+        raw = None
+    if not isinstance(raw, dict):
+        raw = {}
+    try:
+        problem: ProblemDetail | None = ProblemDetail.model_validate(raw)
+    except ValidationError:
+        problem = None
+
+    code = _text(raw.get("code")) or "HTTP_ERROR"
+    reasons = raw.get("reason_codes")
+    cls = ERROR_CLASS_BY_CODE.get(code, AgentApiError)
     return cls(
         status_code=response.status_code,
-        code=fallback_code,
-        title=response.reason_phrase or "HTTP Error",
-        detail=response.text[:256] or f"HTTP {response.status_code}",
-        retryable=response.status_code in {429, 503},
-        problem=None,
+        code=code,
+        title=_text(raw.get("title")) or response.reason_phrase or "HTTP Error",
+        detail=_text(raw.get("detail")) or body[:256] or f"HTTP {response.status_code}",
+        reason_codes=tuple(ReasonCode(r) for r in reasons if _text(r)) if isinstance(reasons, list) else (),
+        operation_id=_text(raw.get("operation_id")),
+        retryable=raw.get("retryable") is True,
+        evidence_ref=_text(raw.get("evidence_ref")),
+        instance=_text(raw.get("instance")),
+        problem=problem,
     )
+
+
+def operation_named_in(response: httpx.Response) -> str | None:
+    """Return the operation id in a body that could not be used as a whole."""
+    try:
+        body = response.json()
+    except ValueError:
+        return None
+    return _text(body.get("operation_id")) if isinstance(body, dict) else None
+
+
+def outcome_is_unclear(response: httpx.Response, error: Exception) -> bool:
+    """Return True when an error answer to a write does not say that the node refused it.
+
+    A server error counts as a refusal only as the node's own typed problem. An
+    untyped one can come from a proxy or from a crash after the work was done.
+    """
+    if response.is_success:
+        return True
+    return response.is_server_error and getattr(error, "problem", None) is None
 
 
 __all__ = [
@@ -150,8 +220,10 @@ __all__ = [
     "CapabilityMissingError",
     "ERROR_CLASS_BY_CODE",
     "IdempotencyKeyReusedError",
+    "NodeUnreachable",
     "NotFoundError",
     "NotImplementedApiError",
+    "OutcomeUnknown",
     "ProposalTooLargeError",
     "QuotaLimitError",
     "RevisionConflictError",
@@ -160,4 +232,6 @@ __all__ = [
     "UnsupportedAppSchemaError",
     "VerificationUnavailableError",
     "error_from_response",
+    "operation_named_in",
+    "outcome_is_unclear",
 ]

@@ -117,14 +117,15 @@ def evaluate_procedure(engine: AgentNodeEngine, source: Revision, bom_digest: st
         or bom["revoked_dependencies"]
     ):
         raise _invalid("procedure validation failed for this SPINE-BOM")
-    if not _has_receipt(engine, source):
-        engine.memory.spine.capture(
-            f"validation-{source.revision_id[5:37]}",
-            _receipt(source),
-            capabilities=("ingest",),
-            author_principal=engine.account_id,
-            purpose=VALIDATION_PURPOSE,
-        )
+    with engine.memory.capture_lock:
+        if not _has_receipt(engine, source):
+            engine.memory.spine.capture(
+                f"validation-{source.revision_id[5:37]}",
+                _receipt(source),
+                capabilities=("ingest",),
+                author_principal=engine.account_id,
+                purpose=VALIDATION_PURPOSE,
+            )
 
 
 def has_validated_procedure(

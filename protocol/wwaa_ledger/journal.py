@@ -20,7 +20,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from wwaa_core.canonical import dumps, loads_strict, parse_amount
 from wwaa_core.errors import ReasonCode
+from wwaa_core.vouch.holds import HOLD_RULES_VERSION
 
 from wwaa_ledger.sql import SCHEMA_SQL
 from wwaa_ledger.sql.effects import (
@@ -31,6 +33,7 @@ from wwaa_ledger.sql.effects import (
     HoldDraft,
     PolicyDraft,
     PostingDraft,
+    open_claims_wire,
 )
 
 _ISSUER = "issuer"
@@ -174,12 +177,14 @@ def _hold_draft(row: sqlite3.Row) -> HoldDraft:
         bond_account=row["bond_account"],
         principal=int(row["principal"]),
         carry=int(row["carry"]),
+        reference=int(row["reference"]),
         booked=int(row["booked"]),
         ref_epoch=int(row["ref_epoch"]),
         lien_booked=int(row["lien_booked"]),
         lien_ref=int(row["lien_ref"]),
         opened_epoch=int(row["opened_epoch"]),
         limit_epoch=int(row["limit_epoch"]),
+        funded_epoch=int(row["funded_epoch"]),
         default_action=row["default_action"],
         frozen_slice=int(row["frozen_slice"]),
         slice_id=row["slice_id"],
@@ -190,6 +195,10 @@ def _hold_draft(row: sqlite3.Row) -> HoldDraft:
         budget_authority_id=row["budget_authority_id"],
         bond_lien_released=(
             None if row["bond_lien_released"] is None else int(row["bond_lien_released"])
+        ),
+        open_claims=tuple(
+            (claim["account_ref"], parse_amount(claim["amount"]))
+            for claim in loads_strict(row["open_claims"].encode("ascii"), reject_noncanonical=True)
         ),
     )
 
@@ -324,9 +333,11 @@ class Journal:
     ) -> Journal:
         """Open a journal, installing the schema atomically on a fresh database.
 
-        On an existing database, every required table, index, append-only
-        trigger, and the ``ledger_clock`` singleton row must be present; an
-        incomplete or corrupted schema raises ``JournalError`` (Ruling 18 R13).
+        An existing database must have been written under the current hold rules.
+        Nothing is migrated: the old rows do not say what the new rules need.
+        Every required table, index, append-only trigger, and the
+        ``ledger_clock`` singleton row must be present; an incomplete or
+        corrupted schema raises ``JournalError`` (Ruling 18 R13).
         """
         connection = sqlite3.connect(
             str(path),
@@ -342,7 +353,10 @@ class Journal:
             ).fetchall()
             if not rows:
                 try:
-                    connection.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA_SQL}\nCOMMIT;")
+                    connection.executescript(
+                        f"BEGIN IMMEDIATE;\n{SCHEMA_SQL}\n"
+                        f"PRAGMA user_version = {HOLD_RULES_VERSION};\nCOMMIT;"
+                    )
                 except Exception:
                     if connection.in_transaction:
                         connection.execute("ROLLBACK")
@@ -362,18 +376,18 @@ class Journal:
                     raise JournalError(
                         "incomplete journal schema: missing " + ", ".join(missing)
                     )
+                written = int(connection.execute("PRAGMA user_version").fetchone()[0])
+                if written != HOLD_RULES_VERSION:
+                    raise JournalError(
+                        f"this journal was written under hold rules {f'version {written}' if written else 'without a version'}, "
+                        f"this code has version {HOLD_RULES_VERSION}; it cannot be opened or replayed, "
+                        "start with fresh volumes"
+                    )
                 clock_row = connection.execute(
                     "SELECT epoch FROM ledger_clock WHERE singleton = 1"
                 ).fetchone()
                 if clock_row is None:
                     raise JournalError("incomplete journal schema: ledger_clock row is missing")
-                # Additive migration for pre-CR-LEDGER-R12-01 databases.
-                hold_cols = {
-                    str(c["name"])
-                    for c in connection.execute("PRAGMA table_info(holds)").fetchall()
-                }
-                if "bond_lien_released" not in hold_cols:
-                    connection.execute("ALTER TABLE holds ADD COLUMN bond_lien_released INTEGER")
         except Exception:
             connection.close()
             raise
@@ -531,6 +545,18 @@ class Journal:
         row = self._conn.execute("SELECT * FROM transactions WHERE tx_id = ?", (tx_id,)).fetchone()
         return None if row is None else StoredOperation(row)
 
+    def paid_to_payer(self, tx_id: str) -> int | None:
+        """What this operation gave the payer of its hold; ``None`` if it closed no part of a hold.
+
+        A share of the rights fee that the same account earned is not in it. The postings cannot
+        show the difference, because a posting does not say what it is for.
+        """
+        stored = self.operation(tx_id)
+        if stored is None:
+            return None
+        paid = loads_strict(stored.result_json.encode("utf-8"))["effects"].get("payer_amount")
+        return None if paid is None else int(paid)
+
     def operation_by_idem(self, principal_id: str, op: str, idem_key: str) -> StoredOperation | None:
         """The operation stored under this principal, opcode and idempotency key."""
         row = self._conn.execute(
@@ -628,11 +654,8 @@ class Journal:
         kinds: dict[str, str] = {}
         for operation in self.operations():
             rows = self.postings_for(operation.tx_id)
-            # A slice freeze is a state change. Existing balanced pairs still
-            # go through the double-entry checks below during replay.
-            if operation.op == "HOLD_FREEZE_SLICE" and not rows:
-                continue
-            if operation.op in _ZERO_POSTING:
+            # A slice freeze is a flag and moves no value.
+            if operation.op in _ZERO_POSTING or operation.op == "HOLD_FREEZE_SLICE":
                 if rows:
                     raise JournalError(f"{operation.tx_id} is a zero-posting operation with postings")
                 continue
@@ -705,7 +728,7 @@ class Journal:
         for hold in self.holds():
             self._assert_match(hold.hold_account, hold.booked, hold.ref_epoch)
             self._assert_match(hold.lien_account, hold.lien_booked, hold.lien_ref)
-            if hold.status != "open" and (hold.booked or hold.lien_booked or hold.carry):
+            if hold.status != "open" and (hold.booked or hold.lien_booked or hold.carry or hold.reference):
                 raise JournalError(f"closed hold {hold.hold_id} still has a balance")
         for bond in self.bonds():
             self._assert_match(bond.bond_account, bond.free_booked, bond.free_ref)
@@ -841,15 +864,16 @@ class Journal:
             """
             INSERT INTO holds (
                 hold_id, asset_id, payer_account, payee_account, hold_account, lien_account,
-                bond_account, principal, carry, booked, ref_epoch, lien_booked, lien_ref,
-                opened_epoch, limit_epoch, default_action, frozen_slice, slice_id,
+                bond_account, principal, carry, reference, booked, ref_epoch, lien_booked, lien_ref,
+                opened_epoch, limit_epoch, funded_epoch, default_action, frozen_slice, slice_id,
                 frozen_account, status, term_cid, dispatch_digest, budget_authority_id,
-                bond_lien_released
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                bond_lien_released, open_claims
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(hold_id) DO UPDATE SET
                 payee_account = excluded.payee_account,
                 principal = excluded.principal,
                 carry = excluded.carry,
+                reference = excluded.reference,
                 booked = excluded.booked,
                 ref_epoch = excluded.ref_epoch,
                 lien_booked = excluded.lien_booked,
@@ -860,7 +884,8 @@ class Journal:
                 frozen_account = excluded.frozen_account,
                 status = excluded.status,
                 budget_authority_id = excluded.budget_authority_id,
-                bond_lien_released = excluded.bond_lien_released
+                bond_lien_released = excluded.bond_lien_released,
+                open_claims = excluded.open_claims
             """,
             (
                 hold.hold_id,
@@ -872,12 +897,14 @@ class Journal:
                 hold.bond_account,
                 hold.principal,
                 hold.carry,
+                hold.reference,
                 hold.booked,
                 hold.ref_epoch,
                 hold.lien_booked,
                 hold.lien_ref,
                 hold.opened_epoch,
                 hold.limit_epoch,
+                hold.funded_epoch,
                 hold.default_action,
                 hold.frozen_slice,
                 hold.slice_id,
@@ -887,6 +914,7 @@ class Journal:
                 hold.dispatch_digest,
                 hold.budget_authority_id,
                 hold.bond_lien_released,
+                dumps(open_claims_wire(hold.open_claims)).decode("ascii"),
             ),
         )
 

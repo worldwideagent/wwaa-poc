@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import secrets
+import threading
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -113,6 +114,10 @@ class MemoryManager:
     def __init__(self, engine: AgentNodeEngine, spine_store: Store) -> None:
         self._engine = engine
         self.spine = spine_store
+        # From reading the head of one of the node's own notes until its successor is written.
+        self._own_record_lock = threading.RLock()
+        # From looking for the same content until it is captured. No signing and no request inside.
+        self.capture_lock = threading.Lock()
 
     def load_seeded_procedures(self) -> int:
         """Load genesis-seeded ``PROCEDURES`` into ``wwaa_core.spine.Store`` at first start (Ruling 13 / CR-SPINE-01).
@@ -250,27 +255,28 @@ class MemoryManager:
         vf = format_index(valid_from)
         vt = None if valid_to is None else format_index(valid_to)
         payload_dict = dict(payload)
-        for existing in self.spine.revisions(spine_class=MemoryClass.EPISODES, object_id=object_id):
-            hdr = existing.header
-            if (
-                hdr.get("compartment") == "MESH"
-                and hdr.get("author_principal") == author_principal
-                and hdr.get("purpose") == purpose
-                and hdr.get("valid_from") == vf
-                and hdr.get("valid_to") == vt
-                and existing.payload == payload_dict
-            ):
-                return existing
-        return self.spine.capture(
-            object_id,
-            payload_dict,
-            capabilities=("ingest",),
-            author_principal=author_principal,
-            purpose=purpose,
-            compartment="MESH",
-            valid_from=vf,
-            valid_to=vt,
-        )
+        with self.capture_lock:
+            for existing in self.spine.revisions(spine_class=MemoryClass.EPISODES, object_id=object_id):
+                hdr = existing.header
+                if (
+                    hdr.get("compartment") == "MESH"
+                    and hdr.get("author_principal") == author_principal
+                    and hdr.get("purpose") == purpose
+                    and hdr.get("valid_from") == vf
+                    and hdr.get("valid_to") == vt
+                    and existing.payload == payload_dict
+                ):
+                    return existing
+            return self.spine.capture(
+                object_id,
+                payload_dict,
+                capabilities=("ingest",),
+                author_principal=author_principal,
+                purpose=purpose,
+                compartment="MESH",
+                valid_from=vf,
+                valid_to=vt,
+            )
 
     def ingest_episode(
         self,
@@ -353,6 +359,26 @@ class MemoryManager:
             self._engine, procedure_digest=procedure_digest, bom_revision_digest=bom_revision_digest
         )
 
+    def _capture_own_record(
+        self, object_id: str, payload: Mapping[str, Any], *, purpose: str, epoch: int
+    ) -> Revision:
+        """Capture a record of this node. After a crash the node may write the same one again in the same epoch.
+
+        The repeated record names the one before it. Without that both would have the same revision id.
+        """
+        with self._own_record_lock:
+            earlier = self.spine.head(MemoryClass.EPISODES, object_id)
+            return self.spine.capture(
+                object_id,
+                payload,
+                capabilities=("ingest",),
+                author_principal=self._engine.account_id,
+                purpose=purpose,
+                compartment="PRIVATE",
+                supersedes=None if earlier is None else earlier.revision_id,
+                valid_from=format_index(epoch),
+            )
+
     def promote_own_state_record(
         self,
         *,
@@ -369,35 +395,29 @@ class MemoryManager:
         except StatusUnavailableError:
             return None
 
-        episode = self.spine.capture(
-            object_id,
-            payload,
-            capabilities=("ingest",),
-            author_principal=self._engine.account_id,
-            purpose=fact.value,
-            compartment="PRIVATE",
-            valid_from=format_index(epoch),
-        )
-        existing_head = self.spine.head(MemoryClass.STATE, object_id)
-        expected_head = None if existing_head is None else existing_head.revision_id
-        req_id = f"prom-state-{secrets.token_hex(8)}"
-        prom_req = self.spine.request_promotion(
-            episode.revision_id,
-            MemoryClass.STATE,
-            req_id,
-            capabilities=("ingest",),
-            expected_head=expected_head,
-        )
-        dec_body = decision_body(prom_req, outcome="PROMOTE")
-        sig_block = self._sign_spine_decision(
-            decision=dec_body,
-            key_snap=key_snap,
-            ledger_epoch=epoch,
-        )
-        if sig_block is None:
-            return None
-        commit = self.spine.commit_promotion(dec_body, sig_block, key_snap, ledger_epoch=epoch)
-        return self.spine.revision(commit.revision_id)
+        # Another request may be recording the same fact. Its note then becomes the head of this one.
+        with self._own_record_lock:
+            episode = self._capture_own_record(object_id, payload, purpose=fact.value, epoch=epoch)
+            existing_head = self.spine.head(MemoryClass.STATE, object_id)
+            expected_head = None if existing_head is None else existing_head.revision_id
+            req_id = f"prom-state-{secrets.token_hex(8)}"
+            prom_req = self.spine.request_promotion(
+                episode.revision_id,
+                MemoryClass.STATE,
+                req_id,
+                capabilities=("ingest",),
+                expected_head=expected_head,
+            )
+            dec_body = decision_body(prom_req, outcome="PROMOTE")
+            sig_block = self._sign_spine_decision(
+                decision=dec_body,
+                key_snap=key_snap,
+                ledger_epoch=epoch,
+            )
+            if sig_block is None:
+                return None
+            commit = self.spine.commit_promotion(dec_body, sig_block, key_snap, ledger_epoch=epoch)
+            return self.spine.revision(commit.revision_id)
 
     def _sign_spine_decision(
         self,
@@ -733,18 +753,15 @@ class MemoryManager:
     ) -> BomResponse:
         """Build, verify, and persist an immutable SPINE-BOM for a spending decision."""
         # Record the decision artifact in SPINE so spine_bom.build/verify checks it against the store.
-        artifact_rev = self.spine.capture(
+        artifact_rev = self._capture_own_record(
             f"decision-{operation_id[:24]}",
             {
                 "operation_id": operation_id,
                 "term_cid": term_cid,
                 "mandate_id": mandate_id,
             },
-            capabilities=("ingest",),
-            author_principal=self._engine.account_id,
             purpose="protocol:decision_bom",
-            compartment="PRIVATE",
-            valid_from=format_index(epoch),
+            epoch=epoch,
         )
 
         dep_specs: list[dict[str, Any]] = []

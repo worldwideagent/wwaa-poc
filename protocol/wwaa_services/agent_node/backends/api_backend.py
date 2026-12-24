@@ -40,6 +40,7 @@ from wwaa_services.agent_node.api_contract import (
     PromotionProposalRequest,
     PromotionProposalResponse,
     ReconcileRequest,
+    RedeliverRequest,
     RoyaltyPolicyResponse,
     SealedCreateRequest,
     SealedCreateResponse,
@@ -146,6 +147,18 @@ class AgentApiBackend:
         idempotency_key: str,
     ) -> OperationResponse:
         return self._engine.reconcile_operation(
+            caller, operation_id, body, idempotency_key=idempotency_key
+        )
+
+    def redeliver_operation(
+        self,
+        caller: CallerAuth,
+        operation_id: str,
+        body: RedeliverRequest,
+        *,
+        idempotency_key: str,
+    ) -> OperationResponse:
+        return self._engine.redeliver_operation(
             caller, operation_id, body, idempotency_key=idempotency_key
         )
 

@@ -1109,7 +1109,10 @@ def test_round8_filtered_inbox_is_503_when_account_status_is_unavailable(
     tmp_path: Path,
     console_harness: ConsoleHarness,
 ) -> None:
-    """No candidate nodes because the ledger is down is not an empty inbox."""
+    """No candidate nodes because the ledger is down is not an empty inbox.
+
+    The owner's node is asked once all the same: it alone knows which amounts are open.
+    """
     primary = _DownListBackend(node_id=NODE_PRIMARY, account_id=OWNER_PRIMARY)
 
     def _ledger_down(request: httpx.Request) -> httpx.Response:
@@ -1128,7 +1131,7 @@ def test_round8_filtered_inbox_is_503_when_account_status_is_unavailable(
         assert page.headers["content-type"].startswith("text/html")
         assert f"Could not reach the ledger for account status of {OWNER_PRIMARY}." in page.text
         assert _EMPTY_INBOX not in page.text
-        assert primary.list_calls == 0
+        assert primary.list_calls == 1
     finally:
         sequencer.close()
         _close_all(clients, owned)

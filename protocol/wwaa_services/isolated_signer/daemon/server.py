@@ -52,7 +52,7 @@ from wwaa_core.crypto_pq.secret import sign as pq_sign
 from wwaa_core.crypto_pq.selftest import run_selftest
 from wwaa_core.dst import digest_text, object_digest
 from wwaa_core.errors import DecisionError, ReasonCode
-from wwaa_core.mandates.builder import mandate_digest
+from wwaa_core.mandates.builder import keyset_commitment, mandate_digest
 from wwaa_core.mandates.verify import check_attenuation
 from wwaa_core.types import SchemaError, record_digest
 from wwaa_core.types.model import ID_PATTERN
@@ -1105,6 +1105,8 @@ class IsolatedSignerDaemon:
                 signer_policy_epoch=current_epoch,
                 delegate_bindings=dict(self.keystore.state.pinned_delegate_bindings),
                 ledger_issuer=self.keystore.state.pinned_ledger_issuer,
+                owner_approval=core.get("owner_approval"),
+                owner_approval_signature=core.get("owner_approval_signature"),
             )
             if hook_result is not SignerResult.SIGNED:
                 return self._refuse(
@@ -1738,35 +1740,37 @@ class IsolatedSignerDaemon:
                 code=ReasonCode.GRANT_RESTRICTED,
             )
 
-        should_rotate = bool(core.get("activate_pending_key", False))
-        if (
-            update_type == "client.rebind"
-            and self.keystore.pending_delegate is not None
-            and policy_update["new_delegate_key_id"] == self.keystore.pending_delegate.key_id
-        ):
-            should_rotate = True
+        # Only what the owner signed names the key. No field that the node alone fills in can choose one.
+        named: list[str] = []
+        if update_type == "client.rebind":
+            named = [policy_update["new_delegate_key_id"]]
+            needs_key = bool(core.get("activate_pending_key", False))
+        else:
+            new_keyset: dict[str, Any] | None = core.get("new_keyset")
+            if new_keyset is not None and keyset_commitment(new_keyset) == policy_update["keyset_commitment"]:
+                named = new_keyset["delegate_key_ids"]
+            needs_key = True
+        remains = key.key_id in named
+        activate = None if remains else next((kid for kid in self.keystore.staged_delegates() if kid in named), None)
 
-        active_key = key
-        if should_rotate:
-            if self.keystore.pending_delegate is None:
-                return self._refuse(
-                    socket_name=socket_name,
-                    peer_uid=peer_uid,
-                    req_id=core["req_id"],
-                    op=SignerOp.APPLY_POLICY_UPDATE.value,
-                    account_id=core["account_id"],
-                    key_id=key.key_id,
-                    purpose=purpose,
-                    payload_digest=pdigest,
-                    code=ReasonCode.KEY_NOT_IN_KEYSET,
-                )
-            active_key = self.keystore.activate_pending_delegate()
-
-        self.keystore.state.policy_epoch = new_epoch
-        self.keystore.state.last_policy_update_digest = update_digest
-        if "active_policy_root" in policy_update:
-            self.keystore.state.active_policy_root = policy_update["active_policy_root"]
-        self.keystore.save_state()
+        if needs_key and activate is None and not remains:
+            return self._refuse(
+                socket_name=socket_name,
+                peer_uid=peer_uid,
+                req_id=core["req_id"],
+                op=SignerOp.APPLY_POLICY_UPDATE.value,
+                account_id=core["account_id"],
+                key_id=key.key_id,
+                purpose=purpose,
+                payload_digest=pdigest,
+                code=ReasonCode.KEY_NOT_IN_KEYSET,
+            )
+        active_key = self.keystore.advance_policy(
+            policy_epoch=new_epoch,
+            update_digest=update_digest,
+            active_policy_root=policy_update.get("active_policy_root"),
+            activate_key_id=activate,
+        )
 
         signature = pq_sign(active_key.suite_id, active_key.secret_key, dumps(m))
         self.keystore.state.counters.signed_count += 1

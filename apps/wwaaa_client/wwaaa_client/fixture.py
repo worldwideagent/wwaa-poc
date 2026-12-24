@@ -58,20 +58,20 @@ from wwaaa_client.proposer import INJECTION_SENTENCE, Goal, ScriptedProposer
 # Appendix V / reference C6 / PLAN Act 1, as integer strings.
 PRICE_U = "400000000"
 REFUNDABLE_U = "100000000"
-CARRY_BUFFER_U = "391598"
-TOTAL_LOCK_U = "500391598"
+CARRY_BUFFER_U = "402792"
+TOTAL_LOCK_U = "500402792"
 LOCK_PRICE_U = "400313278"
-LOCK_REFUNDABLE_U = "100078320"
+LOCK_REFUNDABLE_U = "100089514"
 FEE_SETTLE_U = "134292"
-FEE_RELEASE_U = "44762"
+FEE_RELEASE_U = "44767"
 REBATE_U = "178986"
-REFUND_U = "100033558"
-NET_COST_U = "400179054"
+REFUND_U = "100044747"
+NET_COST_U = "400179059"
 LIMIT_U = "600000000"
 # Appendix V: spare while the lock is outstanding.
-REMAINING_LOCKED_U = "99608402"
+REMAINING_LOCKED_U = "99597208"
 # Appendix V and reference C6: remaining after Act 1 completes.
-REMAINING_DONE_U = "199820946"
+REMAINING_DONE_U = "199820941"
 # PoC stand-in. Not a story figure. Not recomputed.
 OPENING_BALANCE_U = "1000000000"
 
@@ -79,18 +79,18 @@ OPENING_BALANCE_U = "1000000000"
 _FIXTURE_DISPLAY = {
     PRICE_U: "400.000000 KNC (test credit)",
     REFUNDABLE_U: "100.000000 KNC (test credit)",
-    CARRY_BUFFER_U: "0.391598 KNC (test credit)",
-    TOTAL_LOCK_U: "500.391598 KNC (test credit)",
+    CARRY_BUFFER_U: "0.402792 KNC (test credit)",
+    TOTAL_LOCK_U: "500.402792 KNC (test credit)",
     LOCK_PRICE_U: "400.313278 KNC (test credit)",
-    LOCK_REFUNDABLE_U: "100.078320 KNC (test credit)",
+    LOCK_REFUNDABLE_U: "100.089514 KNC (test credit)",
     FEE_SETTLE_U: "0.134292 KNC (test credit)",
-    FEE_RELEASE_U: "0.044762 KNC (test credit)",
+    FEE_RELEASE_U: "0.044767 KNC (test credit)",
     REBATE_U: "0.178986 KNC (test credit)",
-    REFUND_U: "100.033558 KNC (test credit)",
-    NET_COST_U: "400.179054 KNC (test credit)",
+    REFUND_U: "100.044747 KNC (test credit)",
+    NET_COST_U: "400.179059 KNC (test credit)",
     LIMIT_U: "600.000000 KNC (test credit)",
-    REMAINING_LOCKED_U: "99.608402 KNC (test credit)",
-    REMAINING_DONE_U: "199.820946 KNC (test credit)",
+    REMAINING_LOCKED_U: "99.597208 KNC (test credit)",
+    REMAINING_DONE_U: "199.820941 KNC (test credit)",
     OPENING_BALANCE_U: "1000.000000 KNC (test credit)",
 }
 

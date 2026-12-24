@@ -78,6 +78,8 @@ def run_gated_send_recheck(
     signer_policy_epoch: int,
     delegate_bindings: Mapping[str, str | frozenset[str]] | None = None,
     ledger_issuer: str | None = None,
+    owner_approval: Mapping[str, Any] | None = None,
+    owner_approval_signature: Mapping[str, Any] | None = None,
 ) -> tuple[SignerResult, ReasonCode | None]:
     """Run ``wwaa_core.broker.stateless.recheck_gated_send`` fail-closed for every request."""
     try:
@@ -94,6 +96,8 @@ def run_gated_send_recheck(
             signer_policy_epoch=signer_policy_epoch,
             delegate_bindings=delegate_bindings,
             ledger_issuer=ledger_issuer,
+            owner_approval=owner_approval,
+            owner_approval_signature=owner_approval_signature,
         )
     except Exception:
         return SignerResult.REFUSED, ReasonCode.VERIFICATION_UNAVAILABLE

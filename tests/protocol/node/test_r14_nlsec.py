@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Callable
+from types import SimpleNamespace
 from typing import Any
 
 from wwaa_core.actions import ActionKind
@@ -32,6 +33,7 @@ _TERM = "s512:" + ("ab" * 64)
 
 def _act1_primary_hold() -> dict[str, object]:
     return {
+        "payee_account_id": "alex",
         "principal_amount": "400000000",
         "carry_amount": "313278",
         "locked_amount": "400313278",
@@ -62,17 +64,30 @@ def _ledger_hold(*, state: str, bond_lien_released: str | None = None) -> Ledger
 
 
 def test_r14_bond_lien_released_on_settled_only(cluster: NodeTestCluster) -> None:
-    """Ledger: none (figure helper). SETTLED copies the ledger field, else settle().bond_release; RELEASED omits it."""
+    """Ledger: none (figure helper). SETTLED copies the ledger's lien figure or names none; RELEASED omits it."""
     status = cluster.sam.engine.status
     hold = _act1_primary_hold()
-    computed = status._compute_hold_settlement_figures(hold, _ledger_hold(state="SETTLED"))
-    assert computed["bond_lien_released"] == ACT1_PRIMARY_BOND_LIEN_RELEASED
-    preferred = status._compute_hold_settlement_figures(
-        hold, _ledger_hold(state="SETTLED", bond_lien_released="42")
+
+    def answer(op_name: str, credits: dict[str, str]) -> None:
+        postings = [{"account_ref": "hold:hold-act1-primary", "direction": "DEBIT", "amount": "400313278"}]
+        postings += [{"account_ref": ref, "direction": "CREDIT", "amount": amount} for ref, amount in credits.items()]
+        row = SimpleNamespace(
+            checkpoint_seq="1", transaction={"op": op_name, "postings": postings}, payer_amount=credits["spendable:sam"]
+        )
+        cluster.sam.engine.ledger.get_ledger_journal = lambda *, op, **_kwargs: SimpleNamespace(  # type: ignore[method-assign]
+            entries=[row] if op.value == op_name else [], has_more=False
+        )
+
+    answer("HOLD_SETTLE", {"spendable:alex": "400000000", "spendable:sam": "178986"})
+    unnamed, _ = status._posted_figures(hold, _ledger_hold(state="SETTLED"))
+    assert unnamed == {"payee_amount": "400000000", "rebate": "178986", "demurrage": "134292"}
+    named, _ = status._posted_figures(
+        hold, _ledger_hold(state="SETTLED", bond_lien_released=ACT1_PRIMARY_BOND_LIEN_RELEASED)
     )
-    assert preferred["bond_lien_released"] == "42"
-    released = status._compute_hold_settlement_figures(hold, _ledger_hold(state="RELEASED"))
-    assert "bond_lien_released" not in released
+    assert named == {**unnamed, "bond_lien_released": ACT1_PRIMARY_BOND_LIEN_RELEASED}
+    answer("HOLD_RELEASE", {"spendable:sam": "400178986"})
+    released, _ = status._posted_figures(hold, _ledger_hold(state="RELEASED", bond_lien_released="42"))
+    assert released == {"returned": "400178986", "demurrage": "134292"}
 
 
 def test_r14_list_holds_omits_row_when_ledger_read_fails(cluster: NodeTestCluster) -> None:

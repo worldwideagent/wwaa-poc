@@ -18,7 +18,10 @@
   oversized/undersized signatures).
 - `jcs.v1.json` (`wwaa-poc.jcs-vectors/1`):
   Canonicalization and strict-parse vectors for the integer-only RFC 8785
-  profile. Each case records its `origin` (`rfc8785` or `verify2`).
+  profile. Each case records its `origin`: `rfc8785` for exact examples of the RFC,
+  `verify2` for our own cases, including those adapted from an RFC example (their
+  ids contain `adapted-rfc8785`). The profile has no floats, so the RFC's number
+  formatting samples (Appendix B) are not covered, apart from zero.
 - `digest.v1.json` (`wwaa-poc.digest-vectors/1`):
   Published FIPS 202 SHAKE256 test vectors (`origin: "fips202"`), domain-separated
   `H(tag, x) = SHAKE256(u8(len(tag)) || tag || x)` vectors (`origin: "verify2"`),
@@ -36,3 +39,16 @@ Run locally (Python 3.9+ standard library only):
 ```bash
 make vectors-check
 ```
+
+That check is offline: it compares the vendored files with the hashes in
+`SOURCES.json` and checks their format. To compare the vendored FIPS 205 cases
+with the upstream file itself, download it from the `url` recorded in
+`SOURCES.json` into an empty directory outside the repository (it is about
+31 MB and is data only; nothing in it is executed) and pass its path:
+
+```bash
+python3 tools/vectors.py check --raw-acvp /path/to/internalProjection.json
+```
+
+The upstream file marks itself as a sample (`"isSample": true`); it is the
+example output of NIST's ACVP server, not a validation record.

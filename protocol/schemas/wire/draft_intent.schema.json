@@ -86,6 +86,10 @@
           "pattern": "^s512:[0-9a-f]{128}$",
           "type": "string"
         },
+        "fault_authority_id": {
+          "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
+          "type": "string"
+        },
         "hold_id": {
           "pattern": "^[a-z0-9][a-z0-9._:-]{0,127}$",
           "type": "string"

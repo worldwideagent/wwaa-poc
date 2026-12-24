@@ -51,6 +51,7 @@ from wwaa_ledger.checkpoint import (
 from wwaa_ledger.handlers.policy import unresolved_effects_digest
 from wwaa_ledger.journal import ClockRejected, JournalError
 from wwaa_ledger.quorum import QuorumError, checkpoint_slot_id, verify_validator_vote
+from wwaa_ledger.sql.effects import open_claims_wire
 from wwaa_ledger.txtypes import EXEMPT_ACCOUNTS, LedgerOp, is_exempt
 
 from wwaa_services.agent_node.border_contract import ServiceProblemError
@@ -69,6 +70,7 @@ from wwaa_services.ledger_node.config import (
     install_json_request_logging,
 )
 from wwaa_services.ledger_node.contract import (
+    CLOSED_LEDGER_HOLD_STATES,
     AccountStatusResponse,
     CompartmentManifestView,
     FinalizedCheckpointView,
@@ -280,6 +282,8 @@ class SequencerService:
         # held across network I/O so reads and fast-path checks never block on slow votes.
         self._cut_lock = threading.Lock()
         self._state_lock = threading.RLock()
+        # (account, policy epoch) -> the finalised record that set it. It never changes.
+        self._policy_records: dict[tuple[str, str], dict[str, Any]] = {}
         self._batch_cond = threading.Condition()
         self._batch_queue: list[_BatchTicket] = []
         self._inflight_tickets: list[_BatchTicket] = []
@@ -592,21 +596,26 @@ class SequencerService:
 
     def _run_validator_sync(self, vid: str) -> None:
         client = self._validators[vid]
+        target_seq = -1
+        progressed = True
         try:
-            while not self._closed:
-                with self._sync_cond:
-                    target_seq = self._validator_target_seq.get(vid, -1)
-                if target_seq < 0:
-                    break
-                progressed = self._catch_up_validator_to(vid, client, target_seq)
+            while True:
                 with self._sync_cond:
                     latest_target = self._validator_target_seq.get(vid, -1)
-                    if not progressed or latest_target <= target_seq or self._closed:
-                        break
-        finally:
+                    if self._closed or not progressed or latest_target <= target_seq:
+                        # Stop being active under the same lock as this last look at the target, so
+                        # that a block scheduled right after it starts a new worker.
+                        self._validator_sync_active.discard(vid)
+                        self._sync_cond.notify_all()
+                        return
+                target_seq = latest_target
+                progressed = self._catch_up_validator_to(vid, client, target_seq)
+        except BaseException:
+            # Unexpected error: this worker is still active, so free the validator for the next one.
             with self._sync_cond:
                 self._validator_sync_active.discard(vid)
                 self._sync_cond.notify_all()
+            raise
 
     def _catch_up_validator_to(
         self, vid: str, client: ValidatorClient, target_seq: int
@@ -1038,6 +1047,7 @@ class SequencerService:
                     checkpoint_seq=seq_str,
                     checkpoint_digest=finalized.body_digest,
                     inclusion_proof=proof_view,
+                    fault_cost=item.get("fault_cost"),
                     replayed=False,
                 )
                 op_records.append(
@@ -1700,6 +1710,7 @@ class SequencerService:
                         op_wire: list[dict[str, Any]] = []
                         op_jrows: list[dict[str, Any]] = []
                         allocation = None
+                        fault_cost: str | None = None
                         for ptx in plan.transactions:
                             res = snap_j.apply(ptx.tx_header, ptx.payload, ptx.supplement)
                             if res.replayed:
@@ -1708,6 +1719,8 @@ class SequencerService:
                                     f"duplicate transaction {ptx.tx_header['tx_id']!r} in batch",
                                 )
                             wire = build_wire_tx(ptx.tx_header, res)
+                            if "fault_cost" in res.effects:
+                                fault_cost = format_amount(res.effects["fault_cost"])
                             if plan.use_receipt_digest is not None:
                                 # Only the single HOLD_SETTLE consuming a signed
                                 # use has an allocation. It remains in the pending
@@ -1890,6 +1903,7 @@ class SequencerService:
                             "primary_leaf_index": op_jrows[0]["leaf_index"],
                             "contract_digest": contract_digest,
                             "allocation": allocation,
+                            "fault_cost": fault_cost,
                         }
                     )
                     staged_ops_by_store[t.store_key] = (
@@ -2783,6 +2797,7 @@ class SequencerService:
             checkpoint_seq=resp.checkpoint_seq,
             checkpoint_digest=resp.checkpoint_digest,
             inclusion_proof=resp.inclusion_proof,
+            fault_cost=resp.fault_cost,
         )
 
     def get_ledger_operation(
@@ -2902,6 +2917,29 @@ class SequencerService:
                 )
         raise LedgerProblemError.not_found(f"operation {operation_id!r} not found")
 
+    def _update_that_set(self, account_id: str, policy_epoch: str, head: int) -> dict[str, Any] | None:
+        """Return the owner's signed record that set this policy epoch, or None if genesis did.
+
+        The owner console may time out after signing but before the node receives the record.
+        Only finalised proposals are searched. Pending state is never shown.
+        """
+        acct = self.genesis.accounts.get(account_id)
+        if acct is not None and policy_epoch == str(acct.policy_epoch):
+            return None
+        key = (account_id, policy_epoch)
+        for sequence in range(0 if key in self._policy_records else head, 0, -1):
+            archive = self._store.get_proposal_archive(sequence) or {}
+            found = next((
+                env for env in archive.get("envelopes", ())
+                if env["type"] in {"auth.policy_update", "client.rebind"}
+                and env["payload"]["account_id"] == account_id
+                and env["payload"]["policy_epoch"] == policy_epoch
+            ), None)
+            if found is not None:
+                self._policy_records[key] = found
+                break
+        return copy.deepcopy(self._policy_records.get(key))
+
     def get_account_status(self, account_id: str) -> AccountStatusResponse:
         with self._state_lock, self._guard_storage_read("account status read"):
             latest = self._store.latest_checkpoint()
@@ -2920,25 +2958,12 @@ class SequencerService:
             if ps is None or ks is None or keys is None:
                 raise LedgerProblemError.not_found(f"account {account_id!r} not found")
             seq, cp_digest, _ = latest
-            # The owner console may time out after signing but before the
-            # node receives the receipt. Return only the matching public
-            # record from a finalized proposal. Never expose pending state.
-            active_rebind = None
-            fence = self._meta.writer_fences.get(account_id)
-            if fence:
-                for sequence in range(seq, 0, -1):
-                    archive = self._store.get_proposal_archive(sequence) or {}
-                    active_rebind = next((
-                        env for env in archive.get("envelopes", ())
-                        if env["type"] == "client.rebind" and env["payload"]["account_id"] == account_id
-                        and env["payload"]["writer_fence"] == fence
-                        and env["payload"]["policy_epoch"] == ps["policy_epoch"]
-                    ), None)
-                    if active_rebind:
-                        break
+            active_update = self._update_that_set(account_id, str(ps["policy_epoch"]), seq)
+            is_rebind = active_update is not None and active_update["type"] == "client.rebind"
             return AccountStatusResponse(
                 account_id=account_id,
-                active_rebind=active_rebind,
+                active_rebind=active_update if is_rebind else None,
+                active_update=active_update,
                 policy_state=copy.deepcopy(ps),
                 keyset=copy.deepcopy(ks),
                 keys=copy.deepcopy(keys),
@@ -3111,11 +3136,8 @@ class SequencerService:
             if row.status == "open":
                 state = "FROZEN" if row.frozen_slice > 0 else "OPEN"
                 live_amt = value_at(Account(row.booked, row.ref_epoch), epoch)
-            elif row.status == "settled":
-                state = "SETTLED"
-                live_amt = 0
             else:
-                state = "RELEASED"
+                state = CLOSED_LEDGER_HOLD_STATES[row.status]
                 live_amt = 0
 
             frozen_slices: list[LedgerFrozenSlice] = []
@@ -3150,7 +3172,11 @@ class SequencerService:
                 live_amount=format_amount(live_amt),
                 state=state,  # type: ignore[arg-type]
                 max_hold_epochs=format_index(row.limit_epoch - row.opened_epoch),
+                reference_amount=format_amount(row.reference),
+                limit_epoch=format_index(row.limit_epoch),
+                funded_epoch=format_index(row.funded_epoch),
                 frozen_slices=frozen_slices,
+                open_claims=open_claims_wire(row.open_claims),  # type: ignore[arg-type]
                 **extra_hold_fields,
             )
 
@@ -3173,14 +3199,16 @@ class SequencerService:
                 sum_ok = True
             except JournalError:
                 sum_ok = False
+            paid = [self._journal.paid_to_payer(r.transaction["tx_id"]) for r in rows]
         entries = [
             JournalEntryView(
                 seq=format_index(r.seq),
                 checkpoint_seq=format_index(r.checkpoint_seq),
                 recorded_epoch=format_index(r.recorded_epoch),
                 transaction=r.transaction,
+                payer_amount=None if amount is None else format_amount(amount),
             )
-            for r in rows
+            for r, amount in zip(rows, paid, strict=True)
         ]
         next_after = format_index(rows[-1].seq) if rows else after_seq
         return LedgerJournalPageResponse(

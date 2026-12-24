@@ -2,7 +2,7 @@
 
 This file is generated from `docs/register/poc-dec.v1.json` by `make docs-register`. Edit the JSON source, regenerate this file, and run `make docs-check`.
 
-Statuses describe this branch: **built** has implementation evidence, **planned** is future work, and **decided** records a design decision without claiming its implementation. Specification references are to the public draft WWAA v5.3 by page.
+Statuses describe this branch: **built** has implementation evidence, **planned** is future work, and **decided** records a design decision without claiming its implementation. Specification references are to the public draft WWAA v5.3 by page, unless an entry names a later edition.
 
 ## POC-DEC-01 — Category-1 SLH-DSA suites replace the specification's candidate tiers
 
@@ -58,13 +58,13 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Why:** Separate modules prevent the brief's arithmetic from being mistaken for a v5.3 requirement.
 - **Evidence:** protocol/wwaa_core/demurrage_q64.py, protocol/wwaa_core/accrual_spec.py, and tests/protocol/money/test_accrual_spec.py
 
-## POC-DEC-07 — The demo deliberately decays holds, bonds, and liens
+## POC-DEC-07 — The demo decays holds, bonds, and liens and funds a hold's carry in advance
 
 - **Status:** built
 - **Design brief:** Apply demurrage to private balances, escrow-like holds, bonds, and carry liens.
-- **Specification:** SYS-009 excludes customer escrow, disputed funds, beneficiary payables, and warranty or circularity reserves from its accrual rule (v5.3 p.158; fixtures p.526).
-- **Proof of concept:** The hold and bond arithmetic and the demo ledger decay these amounts as the brief asks. This contravenes SYS-009. A separate function implements the draft rule.
-- **Why:** The carry buffer and lien demonstrate the brief's finite-cover scenario, but this is an intentional departure rather than an implementation of SYS-009.
+- **Specification:** In v5.3, SYS-009 excluded customer escrow, disputed funds, beneficiary payables, and warranty or circularity reserves from its accrual rule (v5.3 p.158; fixtures p.526). Since v5.5 (v5.6 p.87, p.173) it protects the amounts instead: beneficiary amounts, refunds, earned prices and warranty or circularity claims must not be shaved for carrying costs, but under VOUCH-COMMONS-DECAY/1.0 their private backing follows the common index, and VOUCH-HOLD/1.1 separately funds carry and restitution through the admitted horizon (v5.6 p.173).
+- **Proof of concept:** Hold, bond and lien balances decay as the brief asks. At opening the payer funds the carry of a hold up to its time limit plus the claim window of the terms (HLD-017, v5.6 p.505), and the seller's lien funds the restitution for the same time. This contravenes the v5.3 text. It follows the principle of the v5.6 text with these gaps: the cover of a bond decays without funded carry; no operation pays a claim that is still open after a coverage breach; without a proven fault the seller's lien is then released although HLD-020 (v5.6 p.505) asks to retain encumbrances; and a hold has a single funding lot, the payer's, so restitution by lot (HLD-010, v5.6 p.503) is not shown for mixed funding. If the seller's fault is named for only a part of a hold, rounding can leave the payer one unit short for each such disposition; the seller keeps it, which departs from HLD-007, HLD-010 and HLD-012 (v5.6 pp.502-503). Only the payee's own signature establishes its fault, because no operation writes an adjudication of a hold. Time limit plus claim window is at most 8,760 hours, which is a bound of the demo. A separate function implements the v5.3 accrual rule.
+- **Why:** The brief asked for decaying holds before v5.6 was published. The carry buffer and the lien demonstrate its finite-cover scenario. They are local rules and not an implementation of VOUCH-HOLD/1.1.
 - **Evidence:** protocol/wwaa_core/demurrage_q64.py, protocol/wwaa_ledger/ and tests/protocol/money/
 
 ## POC-DEC-08 — A commons share needs accepted tariff terms
@@ -108,9 +108,9 @@ Statuses describe this branch: **built** has implementation evidence, **planned*
 - **Status:** built
 - **Design brief:** Provide an epoch kill switch for a leaked hot key.
 - **Specification:** Policy epoch comparison is owner-scoped (v5.3 p.447, CRY-026), and a network-wide kill switch is prohibited (p.449, CRY-032 to CRY-034).
-- **Proof of concept:** The owner signs a monotonic change for one account. A stale delegate loses authority while the earlier hold remains binding. A separate drill exercises an unavailable current policy check.
+- **Proof of concept:** The owner replaces the working key of one account from the console. The cold key signs a monotonic change with the new key set. The replaced key loses its authority while the earlier hold remains binding. A separate drill exercises an unavailable current policy check.
 - **Why:** Revoking one owner's delegate authority must not interrupt unrelated owners or erase existing liabilities.
-- **Evidence:** tests/protocol/ledger_service/test_act3_rebind.py and tests/protocol/drills/test_checks.py
+- **Evidence:** tests/protocol/node/test_key_change.py, tests/protocol/ledger_service/test_act3_rebind.py and tests/protocol/drills/test_checks.py
 
 ## POC-DEC-13 — Attenuated child mandates are an extension
 

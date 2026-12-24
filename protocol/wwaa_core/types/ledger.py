@@ -860,8 +860,10 @@ class HoldOpenSupplement(Record):
     action at the time limit. ``budget_authority_id``, when present, is the
     object digest of the registered ``auth.mandate`` named by the dispatch's
     ``signed.context.mandate_digest``. The cap and the asset come from that
-    mandate's ``per_asset_limits``. This record does not carry them. The
-    example omits the digest.
+    mandate's ``per_asset_limits``. This record does not carry them.
+    ``claim_window_epochs`` repeats the hold line of the terms: how long a
+    frozen slice may remain open past the time limit. Carry and lien are funded
+    to the end of it. Omitting it means no window. The example omits both.
     """
 
     type_id = "ledger.supplement.hold_open"
@@ -871,6 +873,7 @@ class HoldOpenSupplement(Record):
         _acct("bond_account"),
         enum("default_action", ("release", "settle")),
         digest("budget_authority_id", optional=True),
+        index("claim_window_epochs", optional=True),
     )
     example = ex(
         type_id,
@@ -925,6 +928,10 @@ class HoldDisposeSupplement(Record):
 
     ``payee_account`` is required when ``payee_principal`` is not zero, and
     refused when the payee award is zero. Amounts are integer strings.
+    ``fault_bond_account`` is present when the disposition names a fault of the
+    payee. It is the bond account of the hold, whose lien pays the restitution.
+    ``max_fault_cost`` comes with it, from the same disposition. The operation is
+    refused if the fault would cost the payee more.
     """
 
     type_id = "ledger.supplement.hold_dispose"
@@ -934,6 +941,8 @@ class HoldDisposeSupplement(Record):
         amount("payer_principal"),
         amount("payee_principal"),
         _acct("payee_account", optional=True),
+        _acct("fault_bond_account", optional=True),
+        amount("max_fault_cost", optional=True),
     )
     example = ex(
         type_id,
@@ -944,6 +953,11 @@ class HoldDisposeSupplement(Record):
 
     @staticmethod
     def check(obj: dict[str, Any]) -> None:
+        if ("fault_bond_account" in obj) != ("max_fault_cost" in obj):
+            raise SchemaError(
+                "ledger.supplement.hold_dispose.max_fault_cost",
+                "a fault and its highest cost come together",
+            )
         if parse_amount(obj["payee_principal"]):
             if "payee_account" not in obj:
                 raise SchemaError(

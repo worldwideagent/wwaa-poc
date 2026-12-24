@@ -9,6 +9,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from wwaa_core.canonical import format_amount
+
+
+def open_claims_wire(claims: tuple[tuple[str, int], ...]) -> list[dict[str, str]]:
+    """Return a hold's open claims as they stand in the hold row and in the state digest."""
+    return [{"account_ref": account, "amount": format_amount(amount)} for account, amount in claims]
+
 
 @dataclass(frozen=True)
 class AccountDraft:
@@ -46,12 +53,14 @@ class HoldDraft:
     bond_account: str
     principal: int
     carry: int
+    reference: int
     booked: int
     ref_epoch: int
     lien_booked: int
     lien_ref: int
     opened_epoch: int
     limit_epoch: int
+    funded_epoch: int
     default_action: str
     frozen_slice: int
     slice_id: str | None
@@ -61,6 +70,8 @@ class HoldDraft:
     dispatch_digest: str
     budget_authority_id: str | None
     bond_lien_released: int | None = None
+    # What a coverage breach left unpaid: (account, amount), sorted by account.
+    open_claims: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)

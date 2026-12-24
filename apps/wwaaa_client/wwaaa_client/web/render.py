@@ -95,6 +95,7 @@ _STATE_MARKS = {
     "RESERVED": "\u2026",
     "OPEN": "\u2026",
     "SETTLED": "\u25a0",
+    "COVERAGE_BREACH": "!",
 }
 
 
@@ -171,6 +172,7 @@ def render_page(
     payload["node_label"] = settings.node_label()
     payload["live_model"] = settings.ollama_model if settings.ollama_base_url else ""
     payload["section"] = _section(request.url.path)
+    payload["notices"] = getattr(request.app.state.port, "notices", ())
     html = ENV.get_template(template).render(**payload)
     return HTMLResponse(html, status_code=status_code, headers=headers)
 

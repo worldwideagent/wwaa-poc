@@ -57,6 +57,7 @@ from .conftest import (
     ColdDeviceHandle,
     IsolatedSignerHandle,
     make_signed_context,
+    sign_policy_update,
     stop_process,
     wait_for_file,
 )
@@ -437,11 +438,20 @@ def test_finding_6_lazy_genesis_pinning_and_wrong_genesis_refusal(
                 cold_pub_dir=cold_device.pub_dir,
             )
         )
+        keyset, pu, cold_sig = sign_policy_update(cold_device, del_pub.key_id, approval_code="CODE-POLICY-F6")
+        ack_ctx = make_signed_context(
+            account_id=OWNER_A,
+            purpose=SignPurpose.POLICY_ACK,
+            payload_digest=digest_text(record_digest("auth.policy_update", pu)),
+            policy_epoch="2",
+            operation_id="op-f6-with-genesis",
+        )
         res_ok = client.apply_policy_update(
             account_id=OWNER_A,
             m=ack_ctx,
             policy_update=pu,
-            cold_root_signature=cold_device.policy_update_sig_block,
+            cold_root_signature=cold_sig,
+            new_keyset=keyset,
         )
         assert res_ok.ok and res_ok.signature is not None
         assert pq_verify(SUITE_SLH_DSA_128F, del_pub.public_key, dumps(ack_ctx), res_ok.signature)
