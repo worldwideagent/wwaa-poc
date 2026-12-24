@@ -929,7 +929,7 @@
       "slow_total_seconds": 0
     },
     "LEDGER": {
-      "collected_count": 160,
+      "collected_count": 168,
       "container_count": 2,
       "counts_by_file": {
         "tests/protocol/journal/test_bond.py": 2,
@@ -958,7 +958,8 @@
         "tests/protocol/ledger_service/test_review1_state_quorum_repro.py": 12,
         "tests/protocol/ledger_service/test_round8_quorum_wait_and_liens.py": 5,
         "tests/protocol/ledger_service/test_round9_repro.py": 5,
-        "tests/protocol/ledger_service/test_ruling19_evidence_repro.py": 7
+        "tests/protocol/ledger_service/test_ruling19_evidence_repro.py": 7,
+        "tests/protocol/ledger_service/test_store_locks.py": 8
       },
       "fast_total_seconds": 33.48,
       "measured_total_seconds": 793.38,
@@ -1056,7 +1057,8 @@
         "tests/protocol/ledger_service/test_ruling19_evidence_repro.py::test_r19_guard_lone_statement_records_no_nonce",
         "tests/protocol/ledger_service/test_ruling19_evidence_repro.py::test_r19_guard_slot_declared_on_terms_before_nonce",
         "tests/protocol/ledger_service/test_ruling19_evidence_repro.py::test_r19_idempotent_pair_registration_and_per_block_writer_fence",
-        "tests/protocol/ledger_service/test_ruling19_evidence_repro.py::test_r19_unsigned_hold_settle_with_cosigned_evidence_and_no_double_settle"
+        "tests/protocol/ledger_service/test_ruling19_evidence_repro.py::test_r19_unsigned_hold_settle_with_cosigned_evidence_and_no_double_settle",
+        "tests/protocol/ledger_service/test_store_locks.py::test_a_working_ledger_uses_its_stores_only_under_the_lock"
       ],
       "slow_total_seconds": 759.9
     },
