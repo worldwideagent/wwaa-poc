@@ -1006,7 +1006,7 @@ class ApprovalManager:
                     ReasonCode.VERIFICATION_UNAVAILABLE,
                     f"ledger policy update not yet finalized (status={resp.status})",
                 )
-            checkpoint_seq = resp.checkpoint_seq
+            checkpoint_seq = self._checked_checkpoint(resp.checkpoint_seq, without_change=status.checkpoint_seq)
 
         self._engine.store.update_policy_update_registration(
             update_digest=update_digest,
@@ -1070,7 +1070,7 @@ class ApprovalManager:
         self._engine.emit_event(
             kind="policy.epoch_changed",
             verification={
-                "verified": True,
+                "verified": checkpoint_seq is not None,
                 "sender_authority_id": self._engine.genesis.ledger_issuer(),
                 "policy_epoch": new_epoch_str,
                 "checkpoint_seq": checkpoint_seq,
@@ -1081,6 +1081,21 @@ class ApprovalManager:
             bound_account = policy_body.get("account_id")
             if isinstance(bound_account, str):
                 self._engine.bind_runtime(bound_account)
+
+    def _checked_checkpoint(self, reported_seq: str | None, *, without_change: str) -> str | None:
+        """Sequence of a checked checkpoint that covers a change, or None.
+
+        It is at or above the one that the ledger names, and later than the checkpoint at
+        which this node still saw the account without the change.
+        """
+        if reported_seq is None:
+            return None
+        required_seq = max(parse_index(reported_seq), parse_index(without_change) + 1)
+        try:
+            latest = self._engine.status._covering_checkpoint(required_seq)
+        except StatusUnavailableError:
+            return None
+        return str(latest.body["sequence"])
 
     def _emit_approval_resolved(self, approval_request_digest: str, status_val: str) -> None:
         row = self._engine.store.get_approval(approval_request_digest)
