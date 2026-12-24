@@ -563,7 +563,7 @@ class BorderIntake:
         self.find_provider_holds(term_cid)
         return self._is_verified_counterparty_for_terms(term_cid, sender_account_id)
 
-    def record_observation_signature(
+    def store_observation_signature(
         self,
         *,
         term_cid: str,
@@ -573,12 +573,12 @@ class BorderIntake:
         signature_block: dict[str, Any],
         epoch: int,
         from_peer: bool = False,
-    ) -> None:
-        """Merge a verified signature onto ``(term_cid, slot)`` and submit evidence if co-signed on payee.
+    ) -> tuple[list[dict[str, Any]], bool] | None:
+        """Merge a verified signature onto ``(term_cid, slot)``; touch only the store.
 
         Never clobbers an existing settled or locally signed observation row with
-        a conflicting statement digest, and NEVER invokes the delegate signer
-        (Ruling 15).
+        a conflicting statement digest.  Returns all signatures and whether the row
+        is settled, or None if nothing was saved.
         """
         obs_key = f"{term_cid}:{slot}"
         # Read and save in one transaction: the signature of the other party can arrive at the same moment.
@@ -589,16 +589,16 @@ class BorderIntake:
             if existing is not None:
                 if existing["statement_digest"] != statement_digest:
                     if existing["settled"]:
-                        return
+                        return None
                     if from_peer:
                         # Never let a peer's conflicting statement overwrite an existing row (especially one we signed).
-                        return
+                        return None
                     # Local node authoring its own verified statement replaces only an unsigned/unsettled peer draft.
                     existing_accounts = {
                         s.get("ctx", {}).get("account_id") for s in existing["signatures"]
                     }
                     if self._engine.account_id in existing_accounts:
-                        return
+                        return None
                 else:
                     sigs = list(existing["signatures"])
                     settled = bool(existing["settled"])
@@ -617,10 +617,38 @@ class BorderIntake:
                 settled=settled,
                 epoch=epoch,
             )
+            return sigs, settled
 
+    def record_observation_signature(
+        self,
+        *,
+        term_cid: str,
+        slot: str,
+        statement: dict[str, Any],
+        statement_digest: str,
+        signature_block: dict[str, Any],
+        epoch: int,
+        from_peer: bool = False,
+    ) -> None:
+        """Save a verified signature and submit evidence if co-signed on payee.
+
+        NEVER invokes the delegate signer (Ruling 15).
+        """
+        stored = self.store_observation_signature(
+            term_cid=term_cid,
+            slot=slot,
+            statement=statement,
+            statement_digest=statement_digest,
+            signature_block=signature_block,
+            epoch=epoch,
+            from_peer=from_peer,
+        )
+        if stored is None:
+            return
+        sigs, settled = stored
         if not settled and len(sigs) >= 2:
             self._maybe_settle_cosigned_observation(
-                obs_key=obs_key,
+                obs_key=f"{term_cid}:{slot}",
                 term_cid=term_cid,
                 slot=slot,
                 statement=statement,
@@ -628,6 +656,22 @@ class BorderIntake:
                 sigs=sigs,
                 epoch=epoch,
             )
+
+    @staticmethod
+    def hold_id_for_slot(pinned_terms: dict[str, Any], slot: str) -> str | None:
+        """Name the hold that an observation of ``slot`` settles, from the terms alone."""
+        declared_slots = pinned_terms.get("observation_slots") or []
+        term_holds = pinned_terms.get("holds") or []
+        if slot not in declared_slots or not term_holds:
+            return None
+        # Bind explicitly by settle_slot when any hold line declares one; otherwise fall back
+        # strictly to the first (primary) hold line for legacy fixtures that omit settle_slot.
+        for line in term_holds:
+            if line.get("settle_slot") == slot:
+                return str(line["hold_id"])
+        if any(line.get("settle_slot") is not None for line in term_holds) or slot != declared_slots[0]:
+            return None
+        return str(term_holds[0]["hold_id"])
 
     def _select_bound_hold_for_slot(
         self,
@@ -641,24 +685,9 @@ class BorderIntake:
         A frozen slice leaves the hold open on the ledger, which reports state
         FROZEN. The undisputed remainder is still settleable by evidence.
         """
-        declared_slots = pinned_terms.get("observation_slots") or []
-        if slot not in declared_slots:
-            return None
-        term_holds = pinned_terms.get("holds") or []
-        if not term_holds:
-            return None
-        # Bind explicitly by settle_slot when any hold line declares one; otherwise fall back
-        # strictly to the first (primary) hold line for legacy fixtures that omit settle_slot.
-        bound_hold_id: str | None = None
-        any_explicit_settle_slot = any(line.get("settle_slot") is not None for line in term_holds)
-        for line in term_holds:
-            if line.get("settle_slot") == slot:
-                bound_hold_id = str(line["hold_id"])
-                break
+        bound_hold_id = self.hold_id_for_slot(pinned_terms, slot)
         if bound_hold_id is None:
-            if any_explicit_settle_slot or slot != declared_slots[0]:
-                return None
-            bound_hold_id = str(term_holds[0]["hold_id"])
+            return None
 
         self.find_provider_holds(term_cid)
         known = self._engine.store.get_known_hold(bound_hold_id)

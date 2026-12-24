@@ -101,6 +101,7 @@ def _prepare_observation_pair(
 
     with monkeypatch.context() as patch:
         patch.setattr(alex_peer, "post_consultations", hold_alex_envelope)
+        patch.setattr(alex.engine.border, "store_observation_signature", lambda **_kwargs: ([], False))
         patch.setattr(alex.engine.border, "record_observation_signature", keep_local_call)
         alex_obs = alex.app_client.submit_draft(
             _observe_draft(pinned.term_cid, f"obs-alex-{suffix}", "sam"),

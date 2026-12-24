@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from collections.abc import Mapping, Sequence
+from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
 import httpx
@@ -41,7 +43,15 @@ from wwaa_core.broker.budget import release as budget_release
 from wwaa_core.broker.effects import ProposedEffect
 from wwaa_core.canonical import dumps, format_index, parse_amount, parse_index
 from wwaa_core.dst import FIXTURE_ASSET_EXPONENT, HASH_SUITE, digest, digest_text, tag_for
-from wwaa_core.errors import ApiErrorCode, Decision, DecisionError, ReasonCode, Stage, SubState
+from wwaa_core.errors import (
+    FINDING_REASONS,
+    ApiErrorCode,
+    Decision,
+    DecisionError,
+    ReasonCode,
+    Stage,
+    SubState,
+)
 from wwaa_core.mandates.models import AccountStateSnapshot, SignedMandate
 from wwaa_core.mandates.verify import asset_limits_map, verify_mandate_chain
 from wwaa_core.types import SchemaError, record_digest, validate
@@ -141,8 +151,8 @@ def _mandate_chain_for(row: dict[str, Any], by_digest: Mapping[str, dict[str, An
     return tuple(chain)
 
 
-class _AnotherStatementError(Exception):
-    """A statement that the draft has to sign arrived after the gate had looked."""
+class _LookAgainError(Exception):
+    """What an observation draft has to sign or to answer has changed since the gate looked."""
 
 
 class GateRunner:
@@ -150,6 +160,9 @@ class GateRunner:
 
     def __init__(self, engine: AgentNodeEngine) -> None:
         self._engine = engine
+        # One observation draft at a time looks for a statement, signs and saves what it has signed.
+        # Lock order: this lock first, then the store lock, never the other way round.
+        self._observe_lock = threading.Lock()
 
     # -- app schemas and pinned terms -----------------------------------------
 
@@ -547,7 +560,7 @@ class GateRunner:
         # Ruling 19 ("One body per coordinate"): a node signs the body again that it has signed before.
         # It co-signs the statement of the other party only if that one signed it and every field fits.
         already_signed_by_self = (
-            self._engine.account_id in ex_signers
+            self._stands(existing_obs)
             and ex_stmt.get("subject_ref") == term_cid
             and ex_stmt.get("observation_slot") == slot
         )
@@ -1059,6 +1072,144 @@ class GateRunner:
                 pass
         op["exposure"] = []
 
+    def _must_look_again(self, body: DraftIntentRequest, op_id: str, gate_eval: GateEvaluation) -> bool:
+        """Say whether another request has finished this observation draft, or another statement has arrived."""
+        if body.action_kind is not ActionKind.OBSERVE:
+            return False
+        return self._finished_by_another_request(op_id) or self._another_statement_arrived(
+            body, body.proposed_params.term_cid, gate_eval
+        )
+
+    def _finished_by_another_request(self, op_id: str) -> bool:
+        stored = self._engine.store.get_operation(op_id)
+        return stored is not None and (
+            stored["dispatched_envelope"] is not None or stored["stage"] in _RESOLVED_STAGES
+        )
+
+    def _sign_and_save_dispatched(
+        self,
+        *,
+        body: DraftIntentRequest,
+        op_id: str,
+        op_state: Operation,
+        op_record: dict[str, Any],
+        gate_eval: GateEvaluation,
+        account_state: AccountStateSnapshot | None,
+        reservation_record: dict[str, Any] | None,
+        intent_digest: str,
+        ledger_epoch: int,
+        idempotency_key: str,
+        body_digest: str,
+    ) -> dict[str, Any] | DraftDecisionResponse | None:
+        """Look once more, sign once, and save the envelope together with an own statement.
+
+        Returns the signed envelope, the answer after a refusal by the signer, or None if the
+        gate has to look again.
+        """
+        term_cid = body.proposed_params.term_cid
+        # The last look before the signature, also for an operation that was stored before a stop.
+        # What arrives later meets a signed statement, and a second one must not be signed.
+        if self._must_look_again(body, op_id, gate_eval):
+            return None
+
+        # Call the isolated delegate signer ONCE with the exact unchanged GateEvaluation (Ruling 14).
+        sign_res = self._engine.signer.sign_gated_send(
+            gate_eval,
+            account_id=self._engine.account_id,
+            public_keys=account_state.keys if account_state is not None else None,
+        )
+        if not sign_res.ok or sign_res.signature is None or sign_res.key_id is None:
+            self._engine.store.increment_counter("signer_refuse_count")
+            fail_code = sign_res.code or ReasonCode.VERIFICATION_UNAVAILABLE
+            # Release the budget reservation ONCE on signer refusal (Finding #15), and with it the
+            # operation: a resumed operation would otherwise go ahead without a reservation.
+            with self._engine.store.write_tx():
+                self._release_budget_reservation(reservation_record)
+                op_state = self._advance(op_state, OpEvent.DENY, ledger_epoch)
+                self._record_and_return_signer_refusal(
+                    op_id=op_id,
+                    body=body,
+                    fail_code=fail_code,
+                    stage=op_state.stage,
+                    intent_digest=intent_digest,
+                    ledger_epoch=ledger_epoch,
+                )
+            resp = DraftDecisionResponse(
+                operation_id=op_id,
+                original_operation_id=op_id,
+                proposal_id=body.proposal_id,
+                decision=Decision.DENY,
+                sub_state=None,
+                reason_codes=[fail_code],
+                stage=op_state.stage,
+                action_intent_digest=intent_digest,
+                term_cid=term_cid,
+                approval=None,
+                signer_invoked=True,
+                bom_revision_digest=None,
+                next_poll_ms=None,
+            )
+            self._engine.store.save_idempotency(
+                "submit_draft", idempotency_key, body_digest, 200, resp.model_dump(mode="json")
+            )
+            return resp
+
+        signed_env = validate(
+            "wwap.envelope",
+            {
+                "schema": "wwaa-poc/wwap.envelope/1",
+                "v": 1,
+                "type": gate_eval.effect_payload_type,
+                "payload": dict(gate_eval.effect_payload),
+                "att": [
+                    {
+                        "schema": "wwaa-poc/signature.block/1",
+                        "alg": gate_eval.signed_context["suite_id"],
+                        "key_id": sign_res.key_id,
+                        "sig": sign_res.signature.hex(),
+                        "ctx": dict(gate_eval.signed_context),
+                    }
+                ],
+            },
+        )
+
+        # Boundary rule 10 + Finding #14: record allow_count == signer_accept_count and persist
+        # DISPATCHED + signed_env BEFORE calling the network/target!
+        # A stop before this transaction is safe: the signature was only in the memory of this process,
+        # nobody else has it, and the next round may sign another statement (Ruling 19).
+        try:
+            with self._engine.store.write_tx():
+                # Another process on the same data does not wait for the lock of this one. If it has finished
+                # this draft or signed a statement meanwhile, the signature of this process goes nowhere.
+                if body.action_kind is ActionKind.OBSERVE and self._finished_by_another_request(op_id):
+                    raise _LookAgainError
+                self._engine.store.increment_counter("allow_count")
+                self._engine.store.increment_counter("signer_accept_count")
+                op_state = self._advance(op_state, OpEvent.DISPATCH, ledger_epoch)
+                op_record["stage"] = Stage.DISPATCHED.value
+                op_record["signer_invoked"] = True
+                op_record["dispatched_envelope"] = signed_env
+                self._engine.store.save_operation(op_record)
+                # Ruling 19: after a stop the node must know every statement that it has signed.
+                if (
+                    body.action_kind is ActionKind.OBSERVE
+                    and term_cid is not None
+                    and not self._store_local_observation(
+                        term_cid=term_cid, signed_env=signed_env, ledger_epoch=ledger_epoch
+                    )
+                ):
+                    if self._another_statement_arrived(body, term_cid, gate_eval):
+                        raise _LookAgainError
+                    # The next round would sign the same again, so there is none.
+                    raise ApiProblemError.from_api_error(
+                        ApiErrorCode.REVISION_CONFLICT,
+                        "another statement about this observation stands. Nothing was sent.",
+                        reason_codes=(ReasonCode.EVIDENCE_EQUIVOCATED,), operation_id=op_id,
+                    )
+        except _LookAgainError:
+            return None
+        return signed_env
+
     def _draft_response_from_op(self, op: dict[str, Any]) -> DraftDecisionResponse:
         return DraftDecisionResponse(
             operation_id=op["operation_id"],
@@ -1359,8 +1510,8 @@ class GateRunner:
                 # One transaction: a crash leaves the reservation and the operation, or neither.
                 with self._engine.store.write_tx():
                     # Look before the operation is stored: its intent digest is never changed afterwards.
-                    if self._another_statement_arrived(body, term_cid, gate_eval):
-                        raise _AnotherStatementError
+                    if self._must_look_again(body, op_id, gate_eval):
+                        raise _LookAgainError
                     if resuming_reserved and existing_op is not None:
                         # The basis has changed since the crash, for example by a new mandate.
                         op_state = Operation(operation_id=op_id, stage=Stage.RESERVED)
@@ -1399,7 +1550,7 @@ class GateRunner:
                         "recorded_epoch": ledger_epoch,
                     }
                     self._engine.store.save_operation(op_record)
-            except _AnotherStatementError:
+            except _LookAgainError:
                 # The next round takes that statement, or returns what the same draft has done meanwhile.
                 return self.submit_draft(caller, body, idempotency_key=idempotency_key)
             except (BudgetError, DecisionError):
@@ -1409,82 +1560,26 @@ class GateRunner:
                     raise
                 return self.submit_draft(caller, body, idempotency_key=idempotency_key)
 
-        # The last look before the signature, also for an operation that was stored before a stop.
-        # What arrives later meets a signed statement, and a second one must not be signed.
-        if self._another_statement_arrived(body, term_cid, gate_eval):
+        # The next round starts after the lock is free again.
+        with self._observe_lock if body.action_kind is ActionKind.OBSERVE else nullcontext():
+            signed_or_refusal = self._sign_and_save_dispatched(
+                body=body,
+                op_id=op_id,
+                op_state=op_state,
+                op_record=op_record,
+                gate_eval=gate_eval,
+                account_state=account_state,
+                reservation_record=reservation_record,
+                intent_digest=intent_digest,
+                ledger_epoch=ledger_epoch,
+                idempotency_key=idempotency_key,
+                body_digest=body_digest,
+            )
+        if signed_or_refusal is None:
             return self.submit_draft(caller, body, idempotency_key=idempotency_key)
-
-        # Call the isolated delegate signer ONCE with the exact unchanged GateEvaluation (Ruling 14).
-        sign_res = self._engine.signer.sign_gated_send(
-            gate_eval,
-            account_id=self._engine.account_id,
-            public_keys=account_state.keys if account_state is not None else None,
-        )
-        if not sign_res.ok or sign_res.signature is None or sign_res.key_id is None:
-            self._engine.store.increment_counter("signer_refuse_count")
-            fail_code = sign_res.code or ReasonCode.VERIFICATION_UNAVAILABLE
-            # Release the budget reservation ONCE on signer refusal (Finding #15), and with it the
-            # operation: a resumed operation would otherwise go ahead without a reservation.
-            with self._engine.store.write_tx():
-                self._release_budget_reservation(reservation_record)
-                op_state = self._advance(op_state, OpEvent.DENY, ledger_epoch)
-                self._record_and_return_signer_refusal(
-                    op_id=op_id,
-                    body=body,
-                    fail_code=fail_code,
-                    stage=op_state.stage,
-                    intent_digest=intent_digest,
-                    ledger_epoch=ledger_epoch,
-                )
-            resp = DraftDecisionResponse(
-                operation_id=op_id,
-                original_operation_id=op_id,
-                proposal_id=body.proposal_id,
-                decision=Decision.DENY,
-                sub_state=None,
-                reason_codes=[fail_code],
-                stage=op_state.stage,
-                action_intent_digest=intent_digest,
-                term_cid=term_cid,
-                approval=None,
-                signer_invoked=True,
-                bom_revision_digest=None,
-                next_poll_ms=None,
-            )
-            self._engine.store.save_idempotency(
-                "submit_draft", idempotency_key, body_digest, 200, resp.model_dump(mode="json")
-            )
-            return resp
-
-        signed_env = validate(
-            "wwap.envelope",
-            {
-                "schema": "wwaa-poc/wwap.envelope/1",
-                "v": 1,
-                "type": gate_eval.effect_payload_type,
-                "payload": dict(gate_eval.effect_payload),
-                "att": [
-                    {
-                        "schema": "wwaa-poc/signature.block/1",
-                        "alg": gate_eval.signed_context["suite_id"],
-                        "key_id": sign_res.key_id,
-                        "sig": sign_res.signature.hex(),
-                        "ctx": dict(gate_eval.signed_context),
-                    }
-                ],
-            },
-        )
-
-        # Boundary rule 10 + Finding #14: record allow_count == signer_accept_count and persist
-        # DISPATCHED + signed_env BEFORE calling the network/target!
-        with self._engine.store.write_tx():
-            self._engine.store.increment_counter("allow_count")
-            self._engine.store.increment_counter("signer_accept_count")
-            op_state = self._advance(op_state, OpEvent.DISPATCH, ledger_epoch)
-            op_record["stage"] = Stage.DISPATCHED.value
-            op_record["signer_invoked"] = True
-            op_record["dispatched_envelope"] = signed_env
-            self._engine.store.save_operation(op_record)
+        if isinstance(signed_or_refusal, DraftDecisionResponse):
+            return signed_or_refusal
+        signed_env = signed_or_refusal
 
         # Ruling 19 ("One body per coordinate"): record our own observation block immediately
         # upon storing the signed envelope so the payee can complete the pair and settle
@@ -1735,7 +1830,9 @@ class GateRunner:
                 row["stage"] = stage
                 row["decision"] = decision
                 row["sub_state"] = sub_state
-                row["reason_codes"] = reason_codes
+                # A finding against the owner outlives the outcome.
+                findings = [code for code in row["reason_codes"] if ReasonCode(code) in FINDING_REASONS]
+                row["reason_codes"] = [*reason_codes, *findings]
                 if receipts:
                     row["receipts"] = [dict(item) for item in receipts]
                 if bom_digest is not None:
@@ -1949,6 +2046,11 @@ class GateRunner:
         envelope = op.get("dispatched_envelope")
         if not isinstance(envelope, dict) or not envelope.get("att"):
             raise _redelivery_refused(op_id, "this node holds no signed bytes for the operation. Reconcile it instead.")
+        if self._another_own_statement_stands(op):
+            raise _redelivery_refused(
+                op_id, "this node has signed another statement about the same observation. Nothing was sent.",
+                reasons=(ReasonCode.EQUIVOCATION_PROVEN,),
+            )
 
     def _require_current_authority(self, op: dict[str, Any]) -> None:
         """Refuse unless the authority that signed the stored bytes still holds."""
@@ -2311,6 +2413,97 @@ class GateRunner:
             epoch=epoch,
         )
         return bom.bom_revision_digest
+
+    def _store_local_observation(
+        self,
+        *,
+        term_cid: str,
+        signed_env: dict[str, Any],
+        ledger_epoch: int,
+    ) -> bool:
+        """Save this node's own signed statement, without settling anything. False if another one stands."""
+        stmt = signed_env["payload"]
+        slot = stmt["observation_slot"]
+        stmt_digest = payload_digest_for("obs.statement", stmt)
+        return self._engine.border.store_observation_signature(
+            term_cid=term_cid,
+            slot=slot,
+            statement=stmt,
+            statement_digest=stmt_digest,
+            signature_block=signed_env["att"][0],
+            epoch=ledger_epoch,
+        ) is not None
+
+    def remember_signed_statements(self) -> None:
+        """Enter every statement that this node has signed and that is missing in the observations.
+
+        An earlier version saved the statement after the envelope, so a stop could leave it out.
+        It could even sign two different ones. The one in the observations stands, or else the
+        earliest; the owner is told of the other one, and it is never sent again.
+        """
+        for op in self._engine.store.observe_operations_with_envelope():
+            envelope = op["dispatched_envelope"]
+            if envelope["type"] != "obs.statement":
+                continue  # The settlement of an observation has the same action kind.
+            obs_key = f"{op['term_cid']}:{envelope['payload']['observation_slot']}"
+            known = self._engine.store.get_observation(obs_key)
+            if known is None or not self._stands(known):
+                self._store_local_observation(
+                    term_cid=op["term_cid"], signed_env=envelope, ledger_epoch=int(op["recorded_epoch"])
+                )
+            if self._another_own_statement_stands(op):
+                self._tell_of_a_second_statement(op, envelope["payload"]["observation_slot"])
+
+    def _stands(self, observation: Mapping[str, Any]) -> bool:
+        """Say whether a stored statement binds this node: it has signed it, or both parties have settled by it."""
+        signers = {s.get("ctx", {}).get("account_id") for s in observation["signatures"]}
+        return bool(observation["settled"]) or self._engine.account_id in signers
+
+    def _another_own_statement_stands(self, op: Mapping[str, Any]) -> bool:
+        """Say whether this node stands by another statement than the one this operation has signed."""
+        envelope = op["dispatched_envelope"]
+        if envelope["type"] != "obs.statement":
+            return False
+        known = self._engine.store.get_observation(f"{op['term_cid']}:{envelope['payload']['observation_slot']}")
+        return (
+            known is not None
+            and self._stands(known)
+            and known["statement_digest"] != payload_digest_for("obs.statement", envelope["payload"])
+        )
+
+    def _tell_of_a_second_statement(self, op: dict[str, Any], slot: str) -> None:
+        """Warn the owner at every start, and mark and announce the operation once."""
+        pinned = self._engine.store.get_pinned_terms(op["term_cid"])
+        hold_id = None if pinned is None else self._engine.border.hold_id_for_slot(pinned["terms"], slot)
+        logging.getLogger(__name__).warning(
+            "this node has signed two different statements about slot %s of hold %s; the ledger takes them as proof "
+            "against the owner; the statement of operation %s is not sent again",
+            slot, hold_id, op["operation_id"],
+        )
+        found = ReasonCode.EQUIVOCATION_PROVEN.value
+        if found in op["reason_codes"]:
+            return
+        op["reason_codes"] = [*op["reason_codes"], found]
+        with self._engine.store.write_tx():
+            self._engine.store.save_operation(op)
+            self._engine.emit_event(
+                kind="operation.updated",
+                operation_id=op["operation_id"],
+                term_cid=op["term_cid"],
+                verification={
+                    "verified": True,
+                    "sender_authority_id": self._engine.account_id,
+                    "policy_epoch": self._policy_epoch_for_op(op),
+                    "checkpoint_seq": None,
+                },
+                # No stage and no action: an app would show it as another confirmed observation.
+                payload={
+                    "operation_id": op["operation_id"],
+                    "reason": found,
+                    "hold_id": hold_id,
+                    "observation_slot": slot,
+                },
+            )
 
     def _record_local_observation(
         self,

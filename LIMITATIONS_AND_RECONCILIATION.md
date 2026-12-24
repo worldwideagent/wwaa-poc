@@ -73,7 +73,7 @@ The first three cases and RT6 have tests under `tests/protocol/drills/test_check
 
 ## Known weaknesses
 
-- A node can sign two different statements about the same observation. This happens if it stops directly after the signature and then signs a new draft, or if two drafts arrive at once while the ledger epoch moves on. The ledger takes two such statements as proof against the owner, who can lose the bond.
+- A node knows only from its own database which statements it has signed. An older copy of the database that is restored, or a second node with the same key and its own database, can still sign another statement about the same observation. The ledger takes the two as proof against the owner, who can lose the bond. Never run two nodes with one key. After a restore, do not let the node sign an observation for a hold that was opened before the restore: it cannot yet ask the ledger or the other party what it has signed. Such a hold closes by its pinned default, by release, or by a signed disposition.
 - If both parties sign their own statement about the same observation while the ledger epoch moves on, the two statements differ. Neither party may sign a second one, so their statements do not settle the hold. It then closes by its pinned default at the time limit, by release, or by a signed disposition.
 - The selected SLH-DSA and FrodoKEM parameter sets exercise the Compose fixtures only. The draft's fresh authority and channel profiles require separate qualification (Chapters 36 and 38).
 - liboqs 0.17.0 uses portable C here; that implementation is not constant-time and has not been validated for this use. The sealed-box composition has not been independently reviewed.

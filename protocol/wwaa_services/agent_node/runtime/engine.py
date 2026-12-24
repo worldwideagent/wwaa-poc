@@ -238,6 +238,7 @@ class AgentNodeEngine:
         # Crash recovery on startup (Finding #14): any op left in DISPATCHED becomes UNKNOWN
         # with its signed envelope and reservation preserved, so a later redelivery uses the same bytes.
         self._recover_inflight_operations()
+        self.gate_runner.remember_signed_statements()
 
     def _recover_inflight_operations(self) -> None:
         """Open a signed operation that never got an answer.
