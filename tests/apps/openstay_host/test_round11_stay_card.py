@@ -64,7 +64,8 @@ def _quote_offer(stub, term_cid: str) -> None:
 
 
 def _hold_open(stub, term_cid: str, hold_id: str, principal: str, locked: str) -> dict:
-    return stub.push_event(
+    """OPEN arrives before the node checks a checkpoint for the hold."""
+    stub.push_event(
         "hold.updated",
         term_cid=term_cid,
         sender_authority_id="ledger-sequencer",
@@ -76,6 +77,9 @@ def _hold_open(stub, term_cid: str, hold_id: str, principal: str, locked: str) -
             "locked_amount": locked,
         },
     )
+    event = stub._events[-1]
+    event["verification"].update(verified=False, checkpoint_seq=None)
+    return event
 
 
 def _hold_settled(stub, term_cid: str, hold_id: str, principal: str, locked: str) -> dict:
@@ -287,7 +291,8 @@ def test_finished_stay_lists_each_hold_and_settled_amount_once(client_factory: C
         "Quote request received",
         "Quote issued",
         "Accepted quote",
-        "Booking paid (both holds, from ledger, verified)",
+        # OPEN holds have no checkpoint check yet; their closing events are verified.
+        "Booking paid (both holds, reported by the ledger, not checked yet)",
         "Door code sent",
         "Stay hold settled",
         "Refundable hold returned to sam",

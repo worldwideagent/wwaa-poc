@@ -19,6 +19,7 @@ from .models import (
 )
 
 _LEDGER_ISSUER = "ledger-sequencer"
+_LEDGER_UNCHECKED = "reported by the ledger, not checked yet"
 _CONFIRMED_STAGES = frozenset({OperationStage.CONFIRMED.value, OperationStage.SETTLED.value})
 # Hold states are OPEN, FROZEN, SETTLED, RELEASED, COVERAGE_BREACH. A live booking
 # is anything not yet terminal: the brief calls that "still CONFIRMED".
@@ -172,7 +173,7 @@ def _figure(event: Event, label: str) -> DisplayAmount | None:
 def _provenance(event: Event, account_id: str | None) -> str:
     sender = event.sender_authority_id or event.counterparty_authority_id
     if sender == _LEDGER_ISSUER:
-        return "from ledger, verified"
+        return "from ledger, verified" if event.verified else _LEDGER_UNCHECKED
     if sender is None or (account_id is not None and sender == account_id):
         return "your node"
     status = "verified" if event.verified else "unverified"
@@ -340,13 +341,9 @@ def _hold_tokens(event: Event) -> tuple[str, ...]:
 
 
 def _shared_provenance(events: Sequence[Event], account_id: str | None) -> str:
+    """One text for several events. It never says more than the weakest of them."""
     provenances = [_provenance(event, account_id) for event in events]
-    unique = list(dict.fromkeys(provenances))
-    if len(unique) == 1:
-        return unique[0]
-    if provenances and all(item == "from ledger, verified" for item in provenances):
-        return "from ledger, verified"
-    return unique[0]
+    return _LEDGER_UNCHECKED if _LEDGER_UNCHECKED in provenances else provenances[0]
 
 
 def _booking_text(events: Sequence[Event], account_id: str | None) -> str:

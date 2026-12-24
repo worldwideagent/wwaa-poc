@@ -341,7 +341,7 @@ class InMemoryHostDataPort:
                     counterparty_authority_id="fixture:authority:sam",
                     counterparty_text="Hold update for the accepted quote",
                     sender_authority_id="ledger-sequencer",
-                    verified=True,
+                    verified=False,
                     term_cid=_TERM_REFERENCE,
                     payload={
                         "principal_amount_display": "400.000000 KNC",
