@@ -1080,7 +1080,7 @@
       "slow_total_seconds": 1.73
     },
     "NODE": {
-      "collected_count": 332,
+      "collected_count": 339,
       "container_count": 1,
       "fast_total_seconds": 30.46,
       "measured_total_seconds": 465.8,
@@ -1311,6 +1311,13 @@
         "tests/protocol/node/test_standby_reads.py::test_standby_flag_is_genesis_owner_and_gates_the_balance_read",
         "tests/protocol/node/test_standby_reads.py::test_standby_health_is_ok_until_the_follower_is_paused",
         "tests/protocol/node/test_standby_reads.py::test_standby_nomad_balances_empty_when_ledger_says_not_found",
+        "tests/protocol/node/test_statement_of_the_other_party.py::test_incompatible_stored_statement_finishes_in_one_round[another-kind]",
+        "tests/protocol/node/test_statement_of_the_other_party.py::test_incompatible_stored_statement_finishes_in_one_round[another-signer]",
+        "tests/protocol/node/test_statement_of_the_other_party.py::test_peer_statement_after_reservation_is_cosigned",
+        "tests/protocol/node/test_statement_of_the_other_party.py::test_peer_statement_during_evaluation_is_cosigned",
+        "tests/protocol/node/test_statement_of_the_other_party.py::test_peer_statement_while_a_stopped_draft_resumes_is_cosigned",
+        "tests/protocol/node/test_statement_of_the_other_party.py::test_statements_signed_at_the_same_time_remain_apart",
+        "tests/protocol/node/test_statement_of_the_other_party.py::test_the_same_draft_twice_at_once_across_an_epoch_signs_one_body",
         "tests/protocol/node/test_transfer_status.py::test_an_early_disposition_of_a_settled_hold_is_no_rebate",
         "tests/protocol/node/test_transfer_status.py::test_terminal_payouts_include_both_partial_settlement_and_disposition",
         "tests/protocol/node/test_two_requests_at_once.py::test_capture_own_record_in_spending_bom_two_reconciles_at_once",
