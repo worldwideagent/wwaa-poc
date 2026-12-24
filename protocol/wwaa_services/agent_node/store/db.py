@@ -813,6 +813,15 @@ class NodeStore:
                 ).fetchall()
             return [self._row_to_op(r) for r in reversed(rows)]
 
+    def observe_operations_with_envelope(self) -> list[dict[str, Any]]:
+        """Every OBSERVE operation with an envelope, the earliest first: own statements and settlements."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM operations WHERE action_kind = 'OBSERVE' "
+                "AND dispatched_envelope_jcs IS NOT NULL ORDER BY rowid"
+            ).fetchall()
+            return [self._row_to_op(r) for r in rows]
+
     def offer_was_sent_to(self, term_cid: str, account_id: str) -> bool:
         """True if this node signed an offer with these terms for that account."""
         with self._lock:
