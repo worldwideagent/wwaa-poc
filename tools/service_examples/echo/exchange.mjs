@@ -237,8 +237,10 @@ export class Echo {
     assert(content.equals(this.input), 'echo differs');
     return {
       operation: o.operation_key,
+      quote: a.quote_digest,
       acceptance: o.acceptance_digest,
       answer: o.answer_digest,
+      content: r.content.digest,
       amount: a.max_total.amount,
       text: content.toString('utf8'),
     };
