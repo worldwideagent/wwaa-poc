@@ -81,6 +81,35 @@ OpenWork respectively. Each run uses separate temporary stores. The driver
 supplies the current test certificate and checks the same seller identity
 and address after restart. This assumes the stores survived the interruption.
 
+## Replace the HTTPS seller with an empty one
+
+Run [the replacement over HTTPS](relocate.py) for one example or all four.
+
+```sh
+.venv/wwap/bin/python -B tools/service_examples/actions/relocate.py OpenMarket
+.venv/wwap/bin/python -B tools/service_examples/actions/relocate.py
+```
+
+The worker commits and exits before replying. The original seller process
+exits too. The driver discards its whole working folder. The buyer's money
+is still on hold. A new seller uses the owner's earlier key export and
+verified quote history. It asks the separate record keeper for open sales.
+Only a lookup of the original inventory decision can complete this one.
+An absent decision or an unreachable worker leaves the sale unresolved.
+
+The buyer reopens its store and asks twice. Check for one reservation,
+one lookup at the seller and the same receipt at both ends. The keeper
+must have released the entire hold and paid the seller exactly once.
+
+This command runs on one computer with private test certificates. To
+separate the roles, give the buyer, keeper and inventory worker their
+own stores. Start the replacement at the original seller's address with
+a fresh working folder. Only the owner export and quote history move
+between sellers. The `inventory` callback belongs to the application.
+Give the replacement read access to the decision by seller, buyer and
+operation key, and check the service and exact request before returning it.
+Keep the business database off the seller's machine.
+
 ## Two buyers want the last unit
 
 Run [the two buyers](contend.py) against one seller on loopback HTTPS.

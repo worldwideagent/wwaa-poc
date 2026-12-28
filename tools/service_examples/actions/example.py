@@ -31,6 +31,10 @@ def check(condition, message):
 def dispatch(path, provider, context, request, *, lose=False):
     call = {"scope": [provider, context.caller, context.operation_key],
             "service": context.service_id, "request": request}
+    return run_worker(path, call, lose=lose)
+
+
+def run_worker(path, call, *, lose=False):
     process = subprocess.run([sys.executable, "-E", "-s", "-B", book.__file__, str(path),
                               "lose-reply" if lose else "send"],
                              input=book.encode(call).encode(), stdout=subprocess.PIPE, timeout=15)

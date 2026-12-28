@@ -13,6 +13,7 @@ import book
 import discovery
 from catalog import LAMP, RIDE, ROOM, TASK, evidence, nights
 from example import BUDGET, WORK, credit, exercise, offer_services, reconcile, return_due
+from relocate import read_decision
 from replacement import exercise as replace_seller
 from wwaa import LocalNetwork, OutcomeUnknown, StillWorking
 from wwaa.errors import NoReply, NotDelivered, QuoteExpired, Unreachable
@@ -21,6 +22,27 @@ from wwaa.standard.encoding import digest
 
 
 class Business(unittest.TestCase):
+    def test_replacement_reads_only_the_original_operation_and_waits_without_a_reply(self):
+        sale = SimpleNamespace(caller="alice", service_id="reserve-market", operation_key="order")
+        calls, delivered = [], []
+        seller = SimpleNamespace(identity="lamp-shop", desk=SimpleNamespace(deliver=lambda *a: delivered.append(a)))
+
+        def lookup(action, **values):
+            self.assertEqual(action, "lookup")
+            self.assertEqual(values, {"scope": ["lamp-shop", "alice", "order"],
+                                      "request": LAMP.request, "service": "reserve-market"})
+            calls.append(action)
+            if len(calls) == 1:
+                raise OSError("Inventory offline")
+            return None if len(calls) == 2 else {"booking": "first"}
+
+        with self.assertRaises(OSError):
+            read_decision(seller, sale, LAMP.request, lookup)
+        self.assertIsNone(read_decision(seller, sale, LAMP.request, lookup))
+        self.assertEqual(delivered, [])
+        read_decision(seller, sale, LAMP.request, lookup)
+        self.assertEqual(delivered, [("alice", "order", {"booking": "first"})])
+
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)

@@ -50,28 +50,34 @@ def interrupted(store, password, path, offer, host, pipe):
             threading.Event().wait(180)
 
 
+@contextmanager
+def until_exit(target, *args):
+    """The original seller sends its invitation on a private pipe and exits after the commit."""
+    ctx = multiprocessing.get_context("spawn")
+    reader, writer = ctx.Pipe(duplex=False)
+    worker = ctx.Process(target=target, args=(*args, writer))
+    with reader, writer:
+        worker.start()
+        writer.close()
+        try:
+            check(reader.poll(90), "Seller startup timed out")
+            yield reader.recv()
+            worker.join(90)
+            check(worker.exitcode == book.LOST, "Seller did not exit after the worker")
+        finally:
+            if worker.is_alive():
+                worker.terminate()
+            worker.join()
+
+
 def provider(offer, host="127.0.0.1"):
     """Give the test driver a trusted invitation before and after the interruption."""
     with TemporaryDirectory() as folder:
         path, store = Path(folder) / "business.db", Path(folder) / "seller"
         book.create(path)
         password = secrets.token_urlsafe()
-        ctx = multiprocessing.get_context("spawn")
-        reader, writer = ctx.Pipe(duplex=False)
-        worker = ctx.Process(target=interrupted, args=(store, password, path, offer, host, writer))
-        with reader, writer:
-            worker.start()
-            writer.close()
-            try:
-                check(reader.poll(90), "Seller startup timed out")
-                first = reader.recv()
-                yield first
-                worker.join(90)
-                check(worker.exitcode == book.LOST, "Seller did not exit after the worker")
-            finally:
-                if worker.is_alive():
-                    worker.terminate()
-                worker.join()
+        with until_exit(interrupted, store, password, path, offer, host) as first:
+            yield first
 
         with Agent.open(store, passphrase=password) as seller:
             check(not book.available(path, seller.identity, offer), "Still available after restart")

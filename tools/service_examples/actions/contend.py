@@ -98,13 +98,13 @@ def exercise(offer):
             with serve(seller, host, urlsplit(first["url"]).port) as second:
                 check(second["identity"] == first["identity"] and second["url"] == first["url"], "Seller changed")
                 results = []
-                for customer, purchase in zip(customers, purchases):
+                for customer, purchase in zip(customers, purchases, strict=True):
                     booking = book.lookup(path, (seller.identity, *purchase), "reserve-" + offer.service, offer.request)
                     results.append(recover(*customer, second, purchase, offer, booking))
 
             sales = {(s.caller, s.operation_key): s for s in seller.desk.sales()}
             check(set(sales) == set(purchases), "Seller and buyers disagree on purchases")
-            for purchase, (state, paid) in zip(purchases, results):
+            for purchase, (state, paid) in zip(purchases, results, strict=True):
                 sale = sales[purchase]
                 check(sale.state == state and (sale.charged or credit(0)) == paid, "Settlement mismatch")
                 check(all(value in (None, credit(0)) for value in (sale.still_chargeable, sale.returned)),
