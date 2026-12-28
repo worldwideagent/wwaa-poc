@@ -37,7 +37,7 @@ The [SDK example](offers.py) uses in-memory tokens from [the public SDK](https:/
 
 ## Recover a free estimate after a lost reply
 
-The rider sees a free trial, accepts a quote for an estimate and loses the reply. Asking for the estimate again could repeat the work. In [recover.py](recover.py) a fresh client process asks what happened to the **original acceptance**. The provider returns seven minutes and two seats. A delayed copy of the same acceptance then arrives. The provider still has one operation and ran one calculation.
+The provider records a free ride estimate and exits before sending a single reply byte. In [recover.py](recover.py) a fresh client asks a restarted provider about the **original acceptance**. The rider receives the signed result of seven minutes and two seats. Another provider process receives a delayed copy of the original acceptance. It returns the same signed records. One preview and one decision remain on disk.
 
 Use the discovery setup above and add the [WWAP Core draft](https://github.com/worldwideagent/wwaa-spec/blob/41b1b969663982a1ff781829cc5c720076dab55d/standard/core.md). Only the Git setup requires a connection.
 
@@ -49,17 +49,23 @@ export PYTHONPATH="$PWD/run/discovery-sdk:$PWD/run/preview-spec/standard/tools"
 .venv/discovery/bin/python tools/service_examples/check_recovery.py -v
 ```
 
-For a different preview, replace `OpenRide` with `OpenStay`, `OpenMarket` or `OpenWork`. The checks run all four and reject altered content and a result for a different operation. They also feed the SDK’s incomplete and withdrawn search results to the client and confirm it stops before sending a request.
+For a different preview, replace `OpenRide` with `OpenStay`, `OpenMarket` or `OpenWork`. The checks run all four, reject altered content and mismatched operations, and stop before sending a request when discovery is incomplete or the offer was withdrawn.
 
 ### Follow one operation
 
 1. The SDK finds a free observing trial. Local configuration maps its capability to a Core service and a test identity. The parties check a signed request and quote. The price and spending limit are zero and the rail is `none` (WIR-028 to WIR-031).
-2. Before sending, the caller writes the complete Accept frame, including the operation key and spending limit, to a temporary file (WIR-032). The draft reference provider accepts, stores the answer and reports `ready` (WIR-033 to WIR-035). Only the provider retains the result. The caller's outcome is still unknown.
-3. A new Python process reads the saved frame on standard input. It checks the acceptance and signs a Lookup with its digest, original operation key and a fresh nonce (WIR-037 and WIR-038). The provider checks the signature before lookup. The caller checks that the ready operation names the answer and verifies the content against that answer (WIR-050).
-4. Deliver the exact acceptance a second time to test duplicate delivery. A repeat must leave the calculation count at one. An unresolved lookup stops the example.
+2. The caller saves the complete Accept frame before sending it (WIR-032). The provider verifies the signature and checks the provider identity, caller identity and operation key. It runs the draft’s acceptance, storage and completion rules inside one SQLite transaction (WIR-033 to WIR-035). The transaction saves the signed reply body and appends one local effect, the preview bytes. The provider exits abruptly just after commit. The caller still treats the outcome as unknown.
+3. A fresh client reads the saved frame and signs a Lookup with the acceptance digest, original operation key and a new nonce (WIR-037 and WIR-038). A new provider process checks the signature and records the nonce. It returns the stored result. The client verifies the operation, answer and content (WIR-050).
+4. A third provider process receives the same Accept bytes. A matching scope and acceptance digest return the original decision. Reusing the key for a different acceptance or the quote for another key raises `OPERATION_KEY_CONFLICT`. The parent process compares both reply bodies and counts the effects and decisions on disk.
+
+### What survives a restart
+
+[preview_store.py](preview_store.py) provisions a fresh directory once per example. Only `book.db` belongs to the simulated backup. Each change updates a number and digest there and in a separate `note.db` in one transaction using SQLite’s rollback journals. Startup opens both files in read/write mode without creating them. An unavailable file gives `BUSY`. If the history and note disagree, Lookup gives `BUSY` and the old quote is expired (WIR-053). Neither path recalculates the preview.
+
+The [storage tests](check_recovery.py) use short inputs after the signature-check boundary. They race two deliveries, repeat a lookup nonce, change scopes, inject a database failure between effect and decision, remove each file and restore an earlier copy of the book. The four full examples use signed frames.
 
 ### Limits
 
-The SDK handles discovery. The pinned draft's Python reference handles Core records, decisions and frames. The two peers already know their test identities and service settings. The code uses public test keys from the draft's vector generator, a fixed clock and synthetic data. Never use these keys elsewhere. Signing can take several seconds.
+The SDK handles discovery. The pinned Core reference supplies signing, verification, frames and the first acceptance decision. The example stores the completed decision and implements lookup and replay for one free quote over a fixed 20-second interval. It keeps question nonces throughout that short run. It uses synthetic data and public test keys. Never use these keys elsewhere.
 
-The provider runs in memory on one machine. Only the client lookup starts in a new process. The temporary file disappears after the run and has no off-host backup. The example tests a lost reply with a surviving provider, without simultaneous callers, external work, real bookings or payments. It makes no interoperability or production claim.
+The guarantee covers one committed local preview. A failed transaction may require a new calculation. An external booking or payment needs its own recovery mechanism. Both files live on one host and disappear after the example. Losing or rolling back both together can defeat the check. There is no independent backup, host failover or production interoperability claim.

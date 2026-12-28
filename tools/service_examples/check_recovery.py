@@ -1,11 +1,16 @@
 """Run in the SDK and draft reference environment described in README.md."""
 
 import unittest
-from unittest.mock import patch
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from unittest.mock import Mock, patch
 
 import offers
 import recover
-from recover import EXAMPLES, core
+from preview_store import database, exchange, initialize
+from recover import EXAMPLES, LATER, NOW, core
 
 
 class RecoveryExamples(unittest.TestCase):
@@ -34,6 +39,88 @@ class RecoveryExamples(unittest.TestCase):
             with self.subTest(stage=stage), patch.object(recover, "trial", return_value=discovery[stage]):
                 with self.assertRaisesRegex(RuntimeError, "no free trial"):
                     recover.exercise("OpenRide")
+
+
+class ProviderStorage(unittest.TestCase):
+    """Short records isolate storage after verification. The four demos use real signed frames."""
+
+    def setUp(self):
+        self.folder = Path(self.enterContext(TemporaryDirectory()))
+        self.quote = {"type": "wwap.quote", "version": 1, "issuer": "shop", "caller": "visitor"}
+        scope = {"version": 1, "caller": "visitor", "audience": "shop", "operation_key": "one"}
+        self.acceptance = dict(scope, type="wwap.acceptance", quote_digest=core.digest(self.quote))
+        self.question = dict(scope, type="wwap.lookup", nonce="fresh", issued_at=LATER,
+                             acceptance_digest=core.digest(self.acceptance))
+        initialize(self.folder, self.quote)
+        self.calculate = Mock(return_value={"content": core.b64(b"one preview")})
+
+    def send(self, record):
+        return exchange(self.folder, record, LATER, self.calculate)
+
+    def test_two_deliveries_and_repeated_question(self):
+        ready = Barrier(2)
+
+        def deliver():
+            ready.wait(timeout=10)
+            return self.send(self.acceptance)
+
+        with ThreadPoolExecutor(2) as workers:
+            requests = [workers.submit(deliver) for _ in range(2)]
+            answers = [request.result() for request in requests]
+        self.assertEqual(answers, [self.calculate.return_value] * 2)
+        self.assertEqual(self.send(self.question), answers[0])
+        with self.assertRaisesRegex(core.Refused, "NOT_CURRENT"):
+            self.send(self.question)
+        self.calculate.assert_called_once_with(self.quote)
+
+    def test_scope_and_digest_conflicts_leave_the_decision_intact(self):
+        result = self.send(self.acceptance)
+        for field in ("caller", "audience"):
+            with self.assertRaisesRegex(core.Refused, "BINDING_MISMATCH"):
+                self.send(dict(self.question, **{field: "someone-else"}))
+        for other in (dict(self.acceptance, issued_at=NOW), dict(self.acceptance, operation_key="two"),
+                      dict(self.question, acceptance_digest="different")):
+            with self.assertRaisesRegex(core.Refused, "OPERATION_KEY_CONFLICT"):
+                self.send(other)
+        with self.assertRaisesRegex(core.Refused, "NOT_CURRENT"):
+            self.send(self.question)  # The conflicting lookup already used this nonce.
+        self.assertEqual(self.send(dict(self.question, nonce="another")), result)
+        self.calculate.assert_called_once()
+
+    def test_missing_or_stale_history_cannot_repeat_work(self):
+        book = self.folder / "book.db"
+        note = self.folder / "note.db"
+        earlier = book.read_bytes()  # Database closed, before the first decision.
+        result = self.send(self.acceptance)
+        current = book.read_bytes()
+        for path in (book, note):
+            saved = path.rename(path.with_suffix(".saved"))
+            for record in (self.question, self.acceptance):
+                with self.assertRaisesRegex(core.Refused, "BUSY"):
+                    self.send(record)
+            self.assertFalse(path.exists(), "must not provision an empty store on restart")
+            saved.rename(path)
+        book.write_bytes(earlier)
+        with self.assertRaisesRegex(core.Refused, "BUSY"):
+            self.send(self.question)
+        with self.assertRaisesRegex(core.Refused, "QUOTE_EXPIRED"):
+            self.send(self.acceptance)
+        book.write_bytes(current)
+        self.assertEqual(self.send(dict(self.question, nonce="later")), result)
+        self.calculate.assert_called_once()
+
+    def test_failed_commit_leaves_no_effect(self):
+        with database(self.folder) as db:
+            db.execute("""CREATE TRIGGER stop BEFORE INSERT ON decisions
+                          BEGIN SELECT RAISE(ABORT, 'injected failure'); END""")
+        with self.assertRaisesRegex(core.Refused, "BUSY"):
+            self.send(self.acceptance)
+        with database(self.folder) as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM effects").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT count(*) FROM decisions").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT number FROM note.latest").fetchone(), (0,))
+            db.execute("DROP TRIGGER stop")
+        self.assertEqual(self.send(self.acceptance), self.calculate.return_value)
 
 
 if __name__ == "__main__":

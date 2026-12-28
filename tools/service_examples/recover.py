@@ -9,9 +9,10 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
-from offers import EXAMPLES, trial
 import wwap_core as core
 from make_core_vectors import test_key
+from offers import EXAMPLES, trial
+from preview_store import database, exchange, initialize
 
 NOW = "2026-12-27T10:00:00Z"
 LATER = "2026-12-27T10:00:20Z"
@@ -115,6 +116,54 @@ def read_result(seller, quote, acceptance, reply):
     return core.parse(content)
 
 
+def serve(app, folder, wire, *, crash=False):
+    """A new provider process receives exactly one Accept or Lookup frame."""
+    client, seller = DemoParty("client"), DemoParty(app)
+    code = core.unframe(wire)["operation"]
+    if code not in (34, 35):
+        raise core.Refused("UNSUPPORTED_RECORD")
+    at = NOW if crash else LATER
+    record = read_frame(wire, code)["record"]
+    client.verify(record, "acceptance" if code == 34 else "lookup", at)
+    if (record["caller"], record["audience"]) != (client.id, seller.id):
+        raise core.Refused("BINDING_MISMATCH")
+
+    def calculate(quote):
+        seller.verify(quote, "quote")
+        if quote["service_id"] != EXAMPLES[app][0]:
+            raise core.Refused("BINDING_MISMATCH")
+        provider = core.Provider([quote], balance=0)
+        provider.accept(record, at)
+        content = core.canonical(EXAMPLES[app][1])
+        key = record["operation_key"]
+        answer = seller.sign("answer", operation_key=key, issuer=seller.id, audience=client.id,
+                             acceptance_digest=core.digest(record), content=description(content),
+                             sources=[], limits=["Synthetic preview only"], issued_at=at)
+        provider.store(key, at)
+        state = provider.finish(key, "ready", at, answer=answer)
+        operation = seller.sign("operation", operation_id=identifier(), operation_key=key,
+                                issuer=seller.id, caller=client.id, acceptance_digest=core.digest(record),
+                                state=state, revision="2", recorded_at=at, code=None,
+                                answer_digest=core.digest(answer), receipt_digest=None)
+        return {"operation": operation, "answer": answer, "content": core.b64(content),
+                "receipt": None, "with": [quote, record], "objects": [], "evidence": seller.evidence}
+
+    result = exchange(folder, record, at, calculate)
+    if crash:
+        os._exit(73)  # Abrupt process death after commit, before any response bytes.
+    return core.frame(code, result, response=True)
+
+
+def provider_process(app, folder, wire, *, crash=False):
+    cmd = [sys.executable, __file__, app, "--provider", str(folder)]
+    if crash:
+        cmd.append("--crash")
+    child = subprocess.run(cmd, input=wire, stdout=subprocess.PIPE, check=not crash)
+    if crash and (child.returncode != 73 or child.stdout):
+        raise RuntimeError("provider did not stop at the commit boundary")
+    return child.stdout
+
+
 def exercise(app):
     match = trial(app)
     if match["status"] != "trial":
@@ -122,58 +171,43 @@ def exercise(app):
     service = match["capability"]
     client, seller = DemoParty("client"), DemoParty(app)
     quote, wire = agree(service, client, seller)
-    provider = core.Provider([quote], balance=0)
-    results = []
-
-    def deliver(raw, at):
-        record = read_frame(raw, 34)["record"]
-        client.verify(record, "acceptance", at)
-        if provider.accept(record, at) == "accepted":
-            # In this single-threaded demo the provider completes work before any retry.
-            content = core.canonical(EXAMPLES[app][1])
-            key = record["operation_key"]
-            answer = seller.sign("answer", operation_key=key, issuer=seller.id, audience=client.id,
-                                 acceptance_digest=core.digest(record), content=description(content),
-                                 sources=[], limits=["Synthetic preview only"], issued_at=at)
-            provider.store(key, at)
-            state = provider.finish(key, "ready", at, answer=answer)
-            operation = seller.sign("operation", operation_id=identifier(), operation_key=key,
-                                    issuer=seller.id, caller=client.id, acceptance_digest=core.digest(record),
-                                    state=state, revision="2", recorded_at=at, code=None,
-                                    answer_digest=core.digest(answer), receipt_digest=None)
-            results.append({"operation": operation, "answer": answer, "content": core.b64(content),
-                            "receipt": None, "with": [quote, record], "objects": [], "evidence": seller.evidence})
-        return results[-1]
-
     with TemporaryDirectory() as folder:
         pending = Path(folder) / "acceptance.wwap"
         with pending.open("xb") as out:
             out.write(wire)
             out.flush()
             os.fsync(out.fileno())
-        deliver(wire, NOW)  # Drop the reply. The provider keeps the signed result.
+        book = Path(folder) / "provider"
+        book.mkdir()
+        initialize(book, quote)
+        provider_process(app, book, wire, crash=True)
         result = subprocess.run([sys.executable, __file__, "--lookup"], input=pending.read_bytes(),
                                 stdout=subprocess.PIPE, check=True)
-        question = read_frame(result.stdout, 35)["record"]
-        client.verify(question, "lookup", LATER)
-        state = provider.lookup(question, LATER)
-        if state != "ready":
-            raise RuntimeError(f"unresolved operation: {state}")
-        reply = core.frame(35, results[0], response=True)
+        reply = provider_process(app, book, result.stdout)
         preview = read_result(seller, quote, read_frame(pending.read_bytes(), 34)["record"], reply)
-        # A duplicate delivery by the transport must not repeat the calculation.
-        if deliver(pending.read_bytes(), LATER) != results[0] or len(results) != 1:
-            raise RuntimeError("duplicate delivery repeated the work")
-    return {"service": service, "after_loss": "unknown", "lookup": state, "preview": preview,
-            "calculations": len(results), "operations": len(provider.operations)}
+        recovered = read_frame(reply, 35, reply=True)
+        duplicate = provider_process(app, book, pending.read_bytes())
+        if read_frame(duplicate, 34, reply=True) != recovered:
+            raise RuntimeError("duplicate delivery changed the signed decision")
+        with database(book) as db:
+            effects = db.execute("SELECT preview FROM effects").fetchall()
+            count = db.execute("SELECT COUNT(*) FROM decisions").fetchone()[0]
+        if effects != [(core.canonical(preview),)] or count != 1:
+            raise RuntimeError("expected exactly one committed preview and decision")
+    return {"service": service, "after_loss": "unknown", "lookup": recovered["operation"]["state"],
+            "preview": preview, "calculations": len(effects), "operations": count}
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", nargs="?", default="OpenRide", choices=EXAMPLES)
     parser.add_argument("--lookup", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--provider", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--crash", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.lookup:
         sys.stdout.buffer.write(lookup(sys.stdin.buffer.read()))
+    elif args.provider:
+        sys.stdout.buffer.write(serve(args.app, args.provider, sys.stdin.buffer.read(), crash=args.crash))
     else:
         print(json.dumps(exercise(args.app), indent=2))
