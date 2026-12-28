@@ -711,7 +711,7 @@
       "slow_total_seconds": 12.67
     },
     "DEMO": {
-      "collected_count": 12,
+      "collected_count": 23,
       "container_count": 1,
       "fast_total_seconds": 0.19,
       "measured_total_seconds": 0.19,

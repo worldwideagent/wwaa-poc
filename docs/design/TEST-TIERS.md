@@ -112,6 +112,11 @@ in `tests/tiers.json`. The hook compares pytest node IDs as strings, preserving 
 
 ## Measurements
 
+The 28 December collection check includes 23 DEMO cases, 10 for the demo
+stack and 13 for the payment race. All 23 run in the fast tier.
+The slow selections and timing estimates are unchanged. The estimates
+predate these extra cases.
+
 The 21 December v5.6 update includes 33 packages, 35 isolated checks and 2,889
 test IDs. The 1,996 fast cases include all closure service and checkout UI tests.
 The 893 slow IDs are unchanged. `make close-test` runs the protocol tests in their
