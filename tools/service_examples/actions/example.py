@@ -1,0 +1,198 @@
+"""Synthetic commitments over signed WWAP Core operations. Only test credits exist."""
+import argparse
+import json
+import subprocess
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import book
+from catalog import EXAMPLES, LAMP, RIDE, ROOM, TASK, evidence, releases
+from wwaa import Context, LocalNetwork, Money, OutcomeUnknown, StillWorking
+from wwaa.errors import NoReply, Unreachable
+from wwaa.net.local import Crashed
+from wwaa.service import CouldNotComplete
+
+BUDGET = 2000
+WORK = b"Sample illustration for the cover"
+
+
+def credit(units):
+    return Money.units(units, "test:credit", exponent=2)
+
+
+def check(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def dispatch(path, provider, context, request, *, lose=False):
+    call = {"scope": [provider, context.caller, context.operation_key],
+            "service": context.service_id, "request": request}
+    process = subprocess.run([sys.executable, "-E", "-s", "-B", book.__file__, str(path),
+                              "lose-reply" if lose else "send"],
+                             input=book.encode(call).encode(), stdout=subprocess.PIPE, timeout=15)
+    if process.returncode == book.REFUSED:
+        raise CouldNotComplete("The application declined this action")
+    if process.returncode == book.LOST and lose:
+        # The worker really exited. The local transport now simulates a provider outage too.
+        raise Crashed("No response after the worker committed")
+    process.check_returncode()
+    return json.loads(process.stdout)
+
+
+def offer_services(agent, path, offer, *, lose=False):
+    """Only the verified buyer identity and operation key enter the application from Context."""
+    name = offer.service
+
+    @agent.service("reserve-" + name, kind="action", quote_seconds=60, price=credit(offer.units),
+                   available=lambda: book.available(path, agent.identity, offer))
+    def reserve(request: dict, context: Context) -> dict:
+        return dispatch(path, agent.identity, context, request, lose=lose)
+
+    @agent.service("manage-" + name, kind="action")
+    def manage(request: dict, context: Context) -> dict:
+        return dispatch(path, agent.identity, context, request)
+
+    @agent.service("status-" + name)
+    def status(request: dict, context: Context) -> dict:
+        try:
+            return book.status(path, agent.identity, context.caller, name, request.get("booking"))
+        except book.Declined as error:
+            raise CouldNotComplete("Booking unavailable") from error
+
+
+def reconcile(path, seller, sale, request):
+    """Only a known committed effect permits delivery. An absent row leaves the purchase unresolved."""
+    scope = (seller.identity, sale.caller, sale.operation_key)
+    result = book.lookup(path, scope, sale.service_id, request)
+    if result is None:
+        return None
+    return seller.desk.deliver(sale.caller, sale.operation_key, result)
+
+
+def return_due(path, seller, *, lose_confirmation=False):
+    """The signed return target is cumulative. A crash can leave the same target outstanding."""
+    for row in book.due(path, seller.identity):
+        sale = seller.desk.refund(row["customer"], row["purchase"])
+        if lose_confirmation:
+            return
+        # Use the recorded sale even if the listing has vanished or its price changed.
+        if (sale.service_id == "reserve-" + row["service"] and sale.charged
+                and sale.charged == sale.returned == sale.price and not sale.to_return):
+            book.confirmed(path, seller.identity, row["id"])
+
+
+def reserve_after_loss(net, path, offer):
+    seller = net.agent("seller")
+    buyer = net.agent("customer", limit=credit(BUDGET))
+    offer_services(seller, path, offer, lose=True)
+    service = "reserve-" + offer.service
+    quote = buyer.quote(seller, service, offer.request)
+    check(quote.price == credit(offer.units), "Different price")
+    try:
+        buyer.accept(quote, limit=quote.price, wait=0)
+    except (NoReply, Unreachable, StillWorking, OutcomeUnknown):
+        pass
+    else:
+        raise RuntimeError("The lost reply reached the customer")
+    key = quote.operation_key
+    check(buyer.operation(key).spent == credit(0), "Charged before delivery")
+    check(not book.available(path, seller.identity, offer), "The worker did not reserve the item")
+
+    seller = net.restart("seller")
+    buyer = net.restart("customer")
+    offer_services(seller, path, offer)
+    pending = seller.desk.sales("unknown")
+    check(len(pending) == 1 and pending[0].operation_key == key, "Expected one interrupted action")
+    check(pending[0].caller == buyer.identity and not pending[0].charged, "Wrong caller or premature charge")
+    sale = reconcile(path, seller, pending[0], offer.request)
+    check(sale and sale.state == "ready", "There is no confirmed application result")
+    received = buyer.ask(seller, service, offer.request)
+    replay = buyer.ask(seller, service, offer.request)
+    check(received.continued and replay.continued and received.operation.operation_key == key,
+          "Recovery bought a second reservation")
+    check(received.paid == quote.price and received.content == replay.content, "Recovery changed the answer")
+    check(len(buyer.history()) == 1 and len(seller.desk.sales()) == 1, "More than one purchase")
+    check(any(m.operation == "lookup" for m in net.messages), "The buyer did not ask for the outcome")
+    return seller, buyer, received
+
+
+def exercise(offer, *, dispute=False):
+    with TemporaryDirectory() as folder, LocalNetwork() as net:
+        path = Path(folder) / "business.db"
+        book.create(path)
+        seller, buyer, paid = reserve_after_loss(net, path, offer)
+        reference = json.loads(paid.content)["booking"]
+        states = [json.loads(paid.content)["state"]]
+        check(states[0] == offer.initial, "Wrong initial decision")
+
+        def customer(action, **details):
+            request = {"booking": reference, "action": action, **details}
+            result = buyer.ask(seller, "manage-" + offer.service, request)
+            replay = buyer.ask(seller, "manage-" + offer.service, request)
+            check(replay.continued and result.content == replay.content and not result.paid,
+                  "A customer decision was repeated")
+            states.append(json.loads(result.content)["state"])
+
+        def operator(action, content=None):
+            row = book.fulfil(path, seller.identity, reference, action, content)
+            states.append(row["state"])
+            return row
+
+        if offer == RIDE:
+            operator("pickup")
+            operator("finish")
+        elif offer == ROOM:
+            customer("cancel")
+        elif offer == LAMP:
+            operator("ship")
+            customer("return")
+        elif offer == TASK:
+            operator("submit", WORK)
+            status = buyer.ask(seller, "status-work", {"booking": reference})
+            proof = json.loads(status.content)["proof"]
+            check(proof == evidence(WORK), "The submitted work differs")
+            customer("dispute" if dispute else "approve", proof=proof)
+            if dispute:
+                operator("grant-refund")
+
+        returned = offer in (ROOM, LAMP) or dispute
+        if returned:
+            return_due(path, seller, lose_confirmation=True)
+            check(len(book.due(path, seller.identity)) == 1, "The local confirmation should still be missing")
+            seller = net.restart("seller")
+            offer_services(seller, path, offer)
+            return_due(path, seller)
+            check(not book.due(path, seller.identity), "Refund still outstanding")
+            buyer.refresh_payment(paid.operation)
+
+        net.drop_reply(operation="accept")
+        final = buyer.ask(seller, "status-" + offer.service, {"booking": reference}, new=True)
+        state = json.loads(final.content)
+        check(state["state"] == states[-1], "Old status after a lost reply")
+        check(state["refund"] == ("confirmed" if returned else "none"), "Wrong refund status")
+        check(book.available(path, seller.identity, offer) == releases(offer.service, state["state"]),
+              "Availability disagrees with the final decision")
+        bookings = book.count_bookings(path, seller.identity)
+        check(bookings == 1, "Expected one booking")
+        net.stop("seller")
+        spent = buyer.result(paid.operation).paid
+        check(spent == credit(0 if returned else offer.units), "Wrong net charge")
+        check(buyer.wallet.available == credit(BUDGET) - spent, "The wallet does not balance")
+        check(not buyer.open_operations(), "A purchase stayed open")
+        return {"app": offer.name, "after_loss": "unknown", "recovered_by": "lookup",
+                "states": states, "bookings": bookings, "test_credit": {"charged": str(paid.paid),
+                "refund": state["refund"], "net": str(spent)}}
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("app", nargs="?", choices=EXAMPLES)
+    parser.add_argument("--dispute", action="store_true", help="Dispute the OpenWork submission")
+    options = parser.parse_args()
+    if options.dispute and options.app != TASK.name:
+        parser.error("Use --dispute with OpenWork")
+    apps = [EXAMPLES[options.app]] if options.app else EXAMPLES.values()
+    for item in apps:
+        print(json.dumps(exercise(item, dispute=options.dispute), indent=2))
