@@ -81,6 +81,30 @@ OpenWork respectively. Each run uses separate temporary stores. The driver
 supplies the current test certificate and checks the same seller identity
 and address after restart. This assumes the stores survived the interruption.
 
+## Two buyers want the last unit
+
+Run [the two buyers](contend.py) against one seller on loopback HTTPS.
+
+```sh
+.venv/wwap/bin/python -B tools/service_examples/actions/contend.py OpenMarket
+.venv/wwap/bin/python -B tools/service_examples/actions/contend.py
+```
+
+Both buyers see a price before either can accept. Each quote explicitly
+says `subject-to-availability/1`. A binding quote without that condition
+would require the seller to hold the unit before signing it.
+
+The two buyers send their acceptances together. The test transport drops
+both replies before the buyers process them. Each buyer has set aside the
+price. All three agents close and reopen their stores.
+
+Each buyer calls `recover()` once, then reads the local decision twice.
+There is one lookup per buyer. The winner receives the exact booking
+stored by the inventory worker. The other buyer has the full budget back.
+For the lamp the two charges are 2.40 and 0.00 test credits in either order.
+The losing request can be refused before it reaches the worker or fail
+when the worker finds that the other reservation already committed.
+
 ## Find the seller and then lose its listing
 
 The default run supplies the seller directly. With `--mesh`, each run also
