@@ -281,6 +281,7 @@
       "plane": "tooling",
       "owns": [
         "scripts/run_demo.py",
+        "tools/service_examples/",
         "tools/demo_stack.py",
         "tools/checkout_demo.py",
         "tools/t17_adapter.py",
