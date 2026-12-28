@@ -3,10 +3,10 @@
 import argparse
 import json
 import os
-from pathlib import Path
 import secrets
 import subprocess
 import sys
+from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import wwap_core as core
@@ -116,7 +116,7 @@ def read_result(seller, quote, acceptance, reply):
     return core.parse(content)
 
 
-def serve(app, folder, wire, *, crash=False):
+def serve(app, folder, wire, *, crash=False, decide=exchange):
     """A new provider process receives exactly one Accept or Lookup frame."""
     client, seller = DemoParty("client"), DemoParty(app)
     code = core.unframe(wire)["operation"]
@@ -148,7 +148,7 @@ def serve(app, folder, wire, *, crash=False):
         return {"operation": operation, "answer": answer, "content": core.b64(content),
                 "receipt": None, "with": [quote, record], "objects": [], "evidence": seller.evidence}
 
-    result = exchange(folder, record, at, calculate)
+    result = decide(folder, record, at, calculate)
     if crash:
         os._exit(73)  # Abrupt process death after commit, before any response bytes.
     return core.frame(code, result, response=True)
@@ -164,7 +164,7 @@ def provider_process(app, folder, wire, *, crash=False):
     return child.stdout
 
 
-def exercise(app):
+def exercise(app, *, deliver=provider_process):
     match = trial(app)
     if match["status"] != "trial":
         raise RuntimeError("no free trial available")
@@ -180,13 +180,13 @@ def exercise(app):
         book = Path(folder) / "provider"
         book.mkdir()
         initialize(book, quote)
-        provider_process(app, book, wire, crash=True)
+        deliver(app, book, wire, crash=True)
         result = subprocess.run([sys.executable, __file__, "--lookup"], input=pending.read_bytes(),
                                 stdout=subprocess.PIPE, check=True)
-        reply = provider_process(app, book, result.stdout)
+        reply = deliver(app, book, result.stdout)
         preview = read_result(seller, quote, read_frame(pending.read_bytes(), 34)["record"], reply)
         recovered = read_frame(reply, 35, reply=True)
-        duplicate = provider_process(app, book, pending.read_bytes())
+        duplicate = deliver(app, book, pending.read_bytes())
         if read_frame(duplicate, 34, reply=True) != recovered:
             raise RuntimeError("duplicate delivery changed the signed decision")
         with database(book) as db:
