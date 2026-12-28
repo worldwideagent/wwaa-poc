@@ -1,0 +1,47 @@
+import fs from 'node:fs';
+import { bytes, encode, readObject, hash, raw, payload, keyId, unframe, good } from './bytes.mjs';
+const inputs = JSON.parse(fs.readFileSync(0));
+const read = {
+  'core/signatures': (c) => ({
+    valid: good(c.suite, bytes(c.public_key), Buffer.from(c.message, 'hex'), bytes(c.signature)),
+  }),
+  'core/frames': (c) => unframe(Buffer.from(c.bytes, 'hex')),
+  'core/digests': (c) => {
+    if (c.record) {
+      const p = payload(c.record);
+      if (c.algorithm && c.algorithm !== 'test-shake256-512') throw Error('unsupported algorithm');
+      const result = { digest: hash(p, c.algorithm) };
+      if (!c.algorithm) result.signed_bytes = p.toString('hex');
+      return result;
+    }
+    return c.public_key
+      ? { key_id: keyId(c.suite, bytes(c.public_key)) }
+      : { digest: raw(Buffer.from(c.bytes, 'hex')) };
+  },
+  'core/encoding': (c) => ({ canonical: encode(readObject(Buffer.from(c.bytes, 'hex'))).toString('hex') }),
+};
+const results = {};
+for (const [key, { cases }] of Object.entries(inputs)) {
+  if (!Object.hasOwn(read, key)) continue;
+  results[key] = Object.create(null);
+  for (const c of cases) {
+    // A missing algorithm or an execution error cannot establish that a signature is invalid.
+    if (key === 'core/signatures' || key === 'core/digests') results[key][c.id] = read[key](c);
+    else {
+      try {
+        results[key][c.id] = read[key](c);
+      } catch (e) {
+        if (
+          !(
+            e instanceof SyntaxError ||
+            e.code === 'ERR_ASSERTION' ||
+            e.code === 'ERR_ENCODING_INVALID_ENCODED_DATA'
+          )
+        )
+          throw e;
+        results[key][c.id] = { error: 'MALFORMED' };
+      }
+    }
+  }
+}
+console.log(JSON.stringify(results));
