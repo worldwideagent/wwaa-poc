@@ -13,6 +13,7 @@ import book
 import discovery
 from catalog import LAMP, RIDE, ROOM, TASK, evidence, nights
 from example import BUDGET, WORK, credit, exercise, offer_services, reconcile, return_due
+from replacement import exercise as replace_seller
 from wwaa import LocalNetwork, OutcomeUnknown, StillWorking
 from wwaa.errors import NoReply, NotDelivered, QuoteExpired, Unreachable
 from wwaa.net.local import Crashed
@@ -213,6 +214,14 @@ class SignedActions(unittest.TestCase):
                 self.assertEqual(result["states"], states)
                 self.assertEqual(result["test_credit"]["net"], cost + " test:credit")
                 self.assertEqual(result["test_credit"]["refund"], "confirmed" if cost == "0.00" else "none")
+
+    def test_replacement_waits_for_quote_history_and_a_keeper_reply(self):
+        result = replace_seller(LAMP, interruptions=True)
+        self.assertEqual(result["bookings"], 1)
+        self.assertEqual(result["lookups"], 1)
+        self.assertEqual(result["paid"], "2.40 test:credit")
+        self.assertEqual(result["seller_received"], result["paid"])
+        self.assertEqual(result["buyer_left"], "17.60 test:credit")
 
     def test_return_uses_the_recorded_charge_after_the_offer_disappears(self):
         seller = self.net.agent("seller")
