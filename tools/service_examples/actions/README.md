@@ -18,7 +18,7 @@ From the proof-of-concept repository root use Python 3.11 or later with SQLite 3
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa.git run/wwap-sdk
-git -C run/wwap-sdk checkout --detach c32219e7fe47b4a01c2df2a2df68600e3d8d5561
+git -C run/wwap-sdk checkout --detach 14a716d859712e3ad2b0e6ceee62abeb18826908
 python3 -m venv .venv/wwap
 .venv/wwap/bin/python -m pip install ./run/wwap-sdk/wwaa
 .venv/wwap/bin/python -I run/wwap-sdk/scripts/check_installed_draft.py
@@ -30,6 +30,22 @@ python3 -m venv .venv/wwap
 
 Omit the app name for all four ordinary paths. Each result should show one booking, an initial `unknown` outcome, recovery by `lookup` and the net amount above. The pure Python signature implementation can take a few minutes.
 
+## Find the seller and then lose its listing
+
+The default run supplies the seller directly. With `--mesh`, each run also
+opens two temporary HTTPS listeners on 127.0.0.1. Nothing joins a public mesh.
+
+```sh
+.venv/wwap/bin/python -B tools/service_examples/actions/example.py --mesh
+.venv/wwap/bin/python -B tools/service_examples/actions/example.py --mesh OpenWork --dispute
+```
+
+1. The seller puts its signed listing and evidence into a [Mesh pack](https://github.com/worldwideagent/wwaa-spec/blob/0e846d5c788677bdff97bd97d6e29aa35f321744/standard/mesh.md) (MSH-049). Two directories import the pack. Each reader knows only its own directory.
+2. [The buyer's discovery policy](discovery.py) requires both to answer for the same issuer and listing ID. A higher revision wins. A missing, contradictory, withdrawn or ambiguous offer cannot start a purchase. Both directories run on one host in one address group. They cannot guarantee a fresh result.
+3. A local address book maps the issuer to a test address. The buyer checks the signed manifest's issuer and digest and looks for the advertised action before asking for a quote. Only directory traffic travels over HTTPS. Core uses the SDK's local transport throughout.
+4. After the worker commits and the buyer loses the reply, the seller withdraws the listing. One directory still holds the older offer. The newer withdrawal wins. Both then keep the withdrawal, and replaying the original pack cannot revive the offer.
+5. With the offer gone, the buyer still has a signed operation. It recovers by lookup without ordering again. Expect `directories` equal to 2 and `withdrawn_before_lookup` equal to true, with the same booking and net cost as before.
+
 ## Where each decision lives
 
 1. [The seller](example.py) quotes one service for 60 seconds. The quote is subject to availability. Two customers can hold quotes on a single lamp. The winner is the one whose reservation commits first.
@@ -37,4 +53,4 @@ Omit the app name for all four ordinary paths. Each result should show one booki
 3. The SDK's local transport simulates a provider outage. Both agents reopen their stores. An interrupted action is still unknown and the buyer has spent zero. The seller reads the worker's decision and delivers that answer. An absent decision leaves the operation pending because a worker could still finish. The buyer looks up the original operation twice. The two replies agree and there is one sale.
 4. [The catalog](catalog.py) determines the next allowed step. The buyer sends signed management and status requests. The seller performs fulfillment locally. For refunds the worker records that a full refund is due. The seller uses the original sale and repeats the cumulative refund after losing the local confirmation. The buyer refreshes the payment, then reads the result with the seller offline.
 
-See the [Core rules for quoting, recovery and payment](https://github.com/worldwideagent/wwaa-spec/blob/35eafeb65f9a738b91cd5d45cb1e519433da31ea/standard/core.md). No booking fields or inventory rules are added to Core. Each example supplies its seller directly. It does not connect to a public mesh, settle real funds, arbitrate disputes or prove delivery of a physical good.
+See the [Core rules for quoting, recovery and payment](https://github.com/worldwideagent/wwaa-spec/blob/0e846d5c788677bdff97bd97d6e29aa35f321744/standard/core.md). No booking fields or inventory rules are added to Core. No example settles real funds, arbitrates a dispute or proves delivery of a physical good.
