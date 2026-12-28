@@ -1,6 +1,8 @@
 # Build a caller from Core
 
-The JavaScript caller sends a free text echo over HTTPS or a TLS stream. A
+The JavaScript caller asks for a text echo over HTTPS or a TLS stream.
+It runs for free by default. A separate test opts into a maximum of
+0.40 synthetic credits for one echo. A
 Python seller can disappear after it executes the request, before the
 answer reaches the caller. The caller reopens its files and asks what
 happened, even when the seller has stopped offering echoes.
@@ -14,19 +16,21 @@ standard's export and scoring commands. This part needs no WWAP SDK.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
-git -C run/echo-spec checkout --detach a30ea229b3e3bdfa44c0087ccdce42d291dea15c
+git -C run/echo-spec checkout --detach 3209304a97c8c4d0ea3d70eb78e7276d79597200
 export WWAP_STANDARD="$PWD/run/echo-spec/standard"
 set -- core/encoding core/digests core/signatures core/frames
 python3 "$WWAP_STANDARD/conformance.py" export "$@" > run/echo-input.json
 node tools/service_examples/echo/score.mjs < run/echo-input.json > run/echo-output.json
 python3 "$WWAP_STANDARD/conformance.py" score "$@" < run/echo-output.json
+node --test tools/service_examples/echo/check_price.mjs
 ```
 
 Expect 58 passes across these four groups. [The reader](score.mjs)
 uses [the byte operations](bytes.mjs) used for the live call. The only
 standard files the JavaScript modules read are the operation registry
 and the Core record schema. An unavailable signature algorithm stops the
-run. A failed signature check returns a boolean.
+run. A failed signature check returns a boolean. The separate price tests
+cover the spending limit, payees, receipt links and remaining holds.
 
 ## Recover an answer from a Go seller
 
@@ -35,7 +39,7 @@ It builds the node project's test peer. There is no Python seller in this run.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-node.git run/echo-node
-git -C run/echo-node checkout --detach d903349a8f6b67fb2e4b92197551c4193b24f84c
+git -C run/echo-node checkout --detach 6be6ca6047e86d5f4f28fc3ab153fd064977cdd1
 export WWAA_CORE_PEER="$PWD/run/echo-seller.test"
 (cd run/echo-node && go test -c -o "$WWAA_CORE_PEER" ./internal/wwap)
 node --test tools/service_examples/echo/check_go.mjs
@@ -44,7 +48,9 @@ node --test tools/service_examples/echo/check_go.mjs
 The Go seller commits the answer, drops the HTTPS reply and reopens its
 journal. The buyer looks up the operation. The two sides compare the
 digests of the quote, acceptance, answer and content. The buyer can then
-read the result with the seller offline.
+read the result with the seller offline. This runs once for free and once
+for 0.40 test credits. In the paid run the buyer and seller also compare
+the digest of the signed receipt. The Go fixture charges in revision 1.
 
 ## Recover an answer from a Python seller
 
@@ -77,17 +83,31 @@ execution. The test supplies a trusted address for each connection.
 It compares the seller's record and content digests before each lost
 reply with the buyer's final result. Each lookup uses a fresh nonce.
 
+Two paid runs cover immediate delivery and losing both the HTTPS reply
+and a lookup on the stream. The Python fixture records a hold before
+charging. The first receipt the buyer sees is revision 2. A reader can
+check the signed current amounts and the form of the previous digest
+without having the earlier receipt. It cannot verify the full history
+from that digest alone. A separate seller asks for 0.41 test credits.
+The buyer stops after the quote. No acceptance, execution or sale occurs.
+
 1. [The caller](caller.mjs) checks the signed manifest, chooses the exact
    text format offered and asks for a quote. [The exchange](exchange.mjs)
-   accepts only a zero price on the `none` rail with the provider as keeper.
+   requires the provider to be the keeper. [The price check](price.mjs)
+   requires a zero price on `none`. On `test-credit` it requires one to
+   forty minor units of `test:credit` at exponent 2, payable in full to
+   the provider. The quote must allow at least a day for recovery.
 2. Before sending, it saves the signed evidence, the exact acceptance
    frame or HTTPS body and the amount set aside. The seller records the execution.
 3. On a lost reply, the fixture restarts the seller without the echo
    handler. The buyer uses the original operation key and acceptance
    digest for lookup. It checks the provider's records and returned
-   content against the original purchase.
+   content against the original purchase. A paid answer requires a signed
+   receipt for the full price with nothing returned or still chargeable.
+   A lost reply leaves the full amount set aside, even after a timeout.
 4. With the seller offline the caller checks the saved answer again.
-   A different service, message, stored limit or reply fails the check.
+   A different service, message, payment method, stored limit or reply
+   fails the check.
 
 ## Try another local seller
 
@@ -101,10 +121,12 @@ node tools/service_examples/echo/caller.mjs "$DIR" "$PORT" "$IDENTITY" echo "sno
 ```
 
 The signed offer must allow `read` and the same text type in both
-directions, either `text/plain` or `text/plain; charset=utf-8`. Use a free
-quote on `none`, no extra documents or profiles, and return the input
+directions, either `text/plain` or `text/plain; charset=utf-8`. For a
+separate paid test use a fresh directory and append `test-credit` after
+`https`. Use no extra documents or profiles and return the input
 bytes unchanged. For a lookup, return both original signed records in
-`with`. Keep the same directory, identity, service and text when retrying.
+`with`. Keep the same directory, identity, service, text and payment
+method when retrying.
 Use `frame-stream` for a TLS stream. A completed result is read locally.
 
 ## Limits
@@ -113,6 +135,7 @@ This is a single-operation test on a trusted temporary filesystem. It
 stores a disposable private key in an unencrypted file with mode 0600.
 There is no off-host backup. Use only local test sellers and synthetic data.
 The example accepts one initial identity key and direct working keys.
-It excludes changes of key, revocations, payments, profiles and
-extensions that require processing. It checks a subset of Core and has
+Test credits have no value. The example excludes real payments, partial
+charges, refunds, later reconciliation, changes of key, revocations,
+profiles and extensions that require processing. It checks a subset of Core and has
 no claim to general conformance.

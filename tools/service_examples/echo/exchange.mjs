@@ -1,7 +1,8 @@
-// An intentionally small caller for a free echo. Only a first identity, no change or revocation.
+// One echo and one initial identity. No change or revocation.
 import assert from 'node:assert/strict';
 import { standard } from './standard.mjs';
 import { check, digest, id, now, raw, bytes, signRecord } from './bytes.mjs';
+import { checkPrice, checkReceipt } from './price.mjs';
 const definitions = standard('schemas/core.schema.json').$defs;
 const allowed = ['text/plain; charset=utf-8', 'text/plain'];
 const exact = (got, want) => assert.deepStrictEqual(Object.keys(got).sort(), [...want].sort());
@@ -29,11 +30,12 @@ export const evidenceOf = (r) => ({ identity_records: [r], revocations: [], dele
 
 // One configured provider name. We only accept its first record and direct grants.
 export class Echo {
-  constructor(owner, provider, service, input) {
+  constructor(owner, provider, service, input, rail = 'none') {
     this.owner = owner;
     this.provider = provider;
     this.service = service;
     this.input = input;
+    this.rail = rail;
     this.caller = who(owner.identity);
     this.grants = new Map();
   }
@@ -90,7 +92,7 @@ export class Echo {
     const [s] = offers;
     this.media = allowed.find((m) => s.input_types.includes(m) && s.output_types.includes(m));
     assert(s.rights.includes('read') && this.media, 'no compatible echo');
-    assert(m.payment.some((p) => p.rail === 'none' && p.record_keeper === this.provider));
+    assert(m.payment.some((p) => p.rail === this.rail && p.record_keeper === this.provider));
   }
   signed(name, fields) {
     const { privateKey, identity } = this.owner;
@@ -110,7 +112,7 @@ export class Echo {
       service_id: this.service,
       input: info(this.input, this.media),
       usage: ['read'],
-      payment: [{ rail: 'none', record_keeper: this.provider }],
+      payment: [{ rail: this.rail, record_keeper: this.provider }],
       required_profiles: [],
       optional_profiles: [],
       expires_at: now(300),
@@ -131,7 +133,7 @@ export class Echo {
     assert.equal(req.service_id, this.service);
     assert.deepEqual(req.input, info(this.input, this.media));
     assert.deepEqual(req.usage, ['read']);
-    assert.deepEqual(req.payment, [{ rail: 'none', record_keeper: this.provider }]);
+    assert.deepEqual(req.payment, [{ rail: this.rail, record_keeper: this.provider }]);
     empty(req.required_profiles);
     empty(req.optional_profiles);
     exact(reply, ['record', 'evidence', 'with', 'objects']);
@@ -142,19 +144,12 @@ export class Echo {
     assert.equal(q.caller, this.caller);
     assert.equal(q.request_digest, digest(request.record));
     assert.equal(q.service_id, this.service);
-    assert.equal(q.record_keeper, this.provider);
-    assert.equal(q.rail, 'none');
-    exact(q.price, ['asset_id', 'exponent', 'amount']);
-    assert(/^[a-zA-Z0-9:._-]{3,128}$/.test(q.price.asset_id));
-    assert(Number.isInteger(q.price.exponent) && q.price.exponent >= 0 && q.price.exponent <= 30);
-    assert.equal(this.assets.get(q.price.asset_id), q.price.exponent, 'unknown price unit');
-    assert.equal(q.price.amount, '0');
+    checkPrice(q, this.provider, this.assets, this.rail);
     empty(q.selected_profiles);
     empty(q.terms.documents);
     empty(reply.with);
     empty(reply.objects);
     assert(q.terms.rights.includes('read'));
-    for (const p of q.terms.payees) assert.equal(p.amount, '0');
     this.quote = q;
     return q;
   }
@@ -222,11 +217,8 @@ export class Echo {
       assert.equal(receipt.provider, this.provider);
       assert.equal(receipt.caller, this.caller);
       if (receipt.answer_digest !== null) assert.equal(receipt.answer_digest, o.answer_digest);
-      assert.equal(receipt.rail, 'none');
-      assert(['booked', 'settled'].includes(receipt.status));
-      for (const p of receipt.payees) assert.equal(p.amount, '0');
-      for (const k of ['charged', 'returned', 'still_chargeable']) assert.deepEqual(receipt[k], a.max_total);
     }
+    checkReceipt(this.quote, receipt);
     for (const x of receipt ? [o, r, receipt] : [o, r]) {
       assert.equal(x.operation_key, a.operation_key);
       assert.equal(x.acceptance_digest, digest(a));
@@ -242,6 +234,8 @@ export class Echo {
       answer: o.answer_digest,
       content: r.content.digest,
       amount: a.max_total.amount,
+      receipt: o.receipt_digest,
+      receipt_revision: receipt?.revision ?? null,
       text: content.toString('utf8'),
     };
   }
