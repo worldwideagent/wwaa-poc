@@ -1,7 +1,9 @@
 """Run in the SDK and draft reference environment described in README.md."""
 
+import os
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
@@ -9,6 +11,7 @@ from unittest.mock import Mock, patch
 
 import offers
 import recover
+import witness
 from preview_store import database, exchange, initialize
 from recover import EXAMPLES, LATER, NOW, core
 
@@ -33,6 +36,15 @@ class RecoveryExamples(unittest.TestCase):
                 with self.assertRaisesRegex(core.Refused, "BINDING_MISMATCH"):
                     recover.read_result(seller, quote, other, reply)
 
+    @unittest.skipUnless(os.name == "posix", "the pipe example uses POSIX descriptors")
+    def test_a_fresh_seller_recovers_the_same_decision(self):
+        for app, (service, preview) in EXAMPLES.items():
+            with self.subTest(app=app):
+                result = recover.exercise(app, deliver=witness.replace_seller)
+                self.assertEqual(result, {"service": service, "after_loss": "unknown",
+                                          "lookup": "ready", "preview": preview,
+                                          "operations": 1, "calculations": 1})
+
     def test_wait_prevents_request(self):
         discovery = offers.exercise("OpenRide")
         for stage in ("key_accepted", "mirror_only", "all_sources", "old_offer_replayed"):
@@ -56,6 +68,40 @@ class ProviderStorage(unittest.TestCase):
 
     def send(self, record):
         return exchange(self.folder, record, LATER, self.calculate)
+
+    def test_a_seller_lost_before_commit_can_start_over(self):
+        source, sink = BytesIO(), BytesIO()
+        witness.send(source, verified=self.acceptance, at=LATER)
+        source.seek(0)
+        witness.store(self.folder, source, sink)  # Seller disconnects before sending its decision.
+        sink.seek(0)
+        self.assertEqual(witness.receive(sink), {"quote": self.quote})
+        self.assertFalse(sink.read())
+        with database(self.folder) as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM effects").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM decisions").fetchone(), (0,))
+            self.assertEqual(db.execute("SELECT number FROM note.latest").fetchone(), (0,))
+        self.assertEqual(self.send(self.acceptance), self.calculate.return_value)
+
+    def test_a_new_seller_cannot_decide_without_its_store(self):
+        sink = BytesIO()
+        with self.assertRaisesRegex(core.Refused, "BUSY"):
+            witness.remote((BytesIO(), sink), self.acceptance, LATER, self.calculate)
+        self.calculate.assert_not_called()
+        sink.seek(0)
+        self.assertEqual(witness.receive(sink)["verified"], self.acceptance)
+
+    def test_a_missing_store_never_opens_as_empty(self):
+        missing = self.folder / "missing"
+        missing.mkdir()
+        source, sink = BytesIO(), BytesIO()
+        witness.send(source, verified=self.acceptance, at=LATER)
+        source.seek(0)
+        witness.store(missing, source, sink)
+        sink.seek(0)
+        with self.assertRaisesRegex(core.Refused, "BUSY"):
+            witness.receive(sink)
+        self.assertFalse(list(missing.iterdir()))
 
     def test_two_deliveries_and_repeated_question(self):
         ready = Barrier(2)

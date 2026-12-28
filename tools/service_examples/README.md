@@ -66,8 +66,33 @@ For a different preview, replace `OpenRide` with `OpenStay`, `OpenMarket` or `Op
 
 The [storage tests](check_recovery.py) use short inputs after the signature-check boundary. They race two deliveries, repeat a lookup nonce, change scopes, inject a database failure between effect and decision, remove each file and restore an earlier copy of the book. The four full examples use signed frames.
 
+### Replace the seller
+
+On Linux or macOS, use the same environment to run [witness.py](witness.py).
+Omit the name for all four previews.
+
+```sh
+.venv/discovery/bin/python tools/service_examples/witness.py OpenRide
+```
+
+The buyer sends the same signed frames as above. Each seller starts in an empty
+directory and communicates with the decision store through two private pipes.
+The store asks for a signed result only when it has no decision. It commits the
+preview and that exact result together. Only then does the seller get confirmation.
+The first seller exits before replying and its working directory is removed.
+
+A replacement receives the buyer's lookup. A third process receives the delayed
+acceptance. Both must return the same signed decision. For OpenRide expect
+`unknown`, then `ready`, with one operation and one committed preview. The checks
+also interrupt the seller before commit. That leaves no preview, and a missing
+store stops work with `BUSY`.
+
+The pipes are a private application interface between trusted processes. The
+store keeps a transaction open while this small synchronous example signs a
+result. It has no public endpoint. Use synthetic inputs only.
+
 ### Limits
 
 The SDK handles discovery. The pinned Core reference supplies signing, verification, frames and the first acceptance decision. The example stores the completed decision and implements lookup and replay for one free quote over a fixed 20-second interval. It keeps question nonces throughout that short run. It uses synthetic data and public test keys. Never use these keys elsewhere.
 
-The guarantee covers one committed local preview. A failed transaction may require a new calculation. An external booking or payment needs its own recovery mechanism. Both files live on one host and disappear after the example. Losing or rolling back both together can defeat the check. There is no independent backup, host failover or production interoperability claim.
+The guarantee covers one committed local preview. A failed transaction may require a new calculation. An external booking or payment needs its own recovery mechanism. In the pipe example the seller can be replaced because the store survives. The database and its note are on one machine. Losing or rolling back both together can defeat the check. Both files disappear at the end of the demo. It does not demonstrate recovery after loss of the storage machine.
