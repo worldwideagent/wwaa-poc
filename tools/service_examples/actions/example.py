@@ -3,10 +3,12 @@ import argparse
 import json
 import subprocess
 import sys
+from contextlib import nullcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import book
+import discovery
 from catalog import EXAMPLES, LAMP, RIDE, ROOM, TASK, evidence, releases
 from wwaa import Context, LocalNetwork, Money, OutcomeUnknown, StillWorking
 from wwaa.errors import NoReply, Unreachable
@@ -83,12 +85,14 @@ def return_due(path, seller, *, lose_confirmation=False):
             book.confirmed(path, seller.identity, row["id"])
 
 
-def reserve_after_loss(net, path, offer):
-    seller = net.agent("seller")
+def reserve_after_loss(net, path, offer, directories=None):
+    roles = ("mesh", "offer", "serve", "record-payment")
+    seller = net.agent("seller", purposes=roles) if directories else net.agent("seller")
     buyer = net.agent("customer", limit=credit(BUDGET))
     offer_services(seller, path, offer, lose=True)
     service = "reserve-" + offer.service
-    quote = buyer.quote(seller, service, offer.request)
+    provider = directories.discover(seller, buyer, offer, service) if directories else seller
+    quote = buyer.quote(provider, service, offer.request)
     check(quote.price == credit(offer.units), "Different price")
     try:
         buyer.accept(quote, limit=quote.price, wait=0)
@@ -103,6 +107,10 @@ def reserve_after_loss(net, path, offer):
     seller = net.restart("seller")
     buyer = net.restart("customer")
     offer_services(seller, path, offer)
+    observed = {}
+    if directories:
+        observed = directories.withdraw(seller)
+        check(not any(m.operation == "lookup" for m in net.messages), "The buyer already looked up the result")
     pending = seller.desk.sales("unknown")
     check(len(pending) == 1 and pending[0].operation_key == key, "Expected one interrupted action")
     check(pending[0].caller == buyer.identity and not pending[0].charged, "Wrong caller or premature charge")
@@ -115,14 +123,15 @@ def reserve_after_loss(net, path, offer):
     check(received.paid == quote.price and received.content == replay.content, "Recovery changed the answer")
     check(len(buyer.history()) == 1 and len(seller.desk.sales()) == 1, "More than one purchase")
     check(any(m.operation == "lookup" for m in net.messages), "The buyer did not ask for the outcome")
-    return seller, buyer, received
+    return seller, buyer, received, observed
 
 
-def exercise(offer, *, dispute=False):
+def exercise(offer, *, dispute=False, mesh=False):
     with TemporaryDirectory() as folder, LocalNetwork() as net:
         path = Path(folder) / "business.db"
         book.create(path)
-        seller, buyer, paid = reserve_after_loss(net, path, offer)
+        with discovery.directories(net) if mesh else nullcontext() as directories:
+            seller, buyer, paid, observed = reserve_after_loss(net, path, offer, directories)
         reference = json.loads(paid.content)["booking"]
         states = [json.loads(paid.content)["state"]]
         check(states[0] == offer.initial, "Wrong initial decision")
@@ -181,7 +190,7 @@ def exercise(offer, *, dispute=False):
         check(spent == credit(0 if returned else offer.units), "Wrong net charge")
         check(buyer.wallet.available == credit(BUDGET) - spent, "The wallet does not balance")
         check(not buyer.open_operations(), "A purchase stayed open")
-        return {"app": offer.name, "after_loss": "unknown", "recovered_by": "lookup",
+        return {"app": offer.name, **observed, "after_loss": "unknown", "recovered_by": "lookup",
                 "states": states, "bookings": bookings, "test_credit": {"charged": str(paid.paid),
                 "refund": state["refund"], "net": str(spent)}}
 
@@ -190,9 +199,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", nargs="?", choices=EXAMPLES)
     parser.add_argument("--dispute", action="store_true", help="Dispute the OpenWork submission")
+    parser.add_argument("--mesh", action="store_true", help="Check two temporary directories on loopback")
     options = parser.parse_args()
     if options.dispute and options.app != TASK.name:
         parser.error("Use --dispute with OpenWork")
     apps = [EXAMPLES[options.app]] if options.app else EXAMPLES.values()
     for item in apps:
-        print(json.dumps(exercise(item, dispute=options.dispute), indent=2))
+        print(json.dumps(exercise(item, dispute=options.dispute, mesh=options.mesh), indent=2))

@@ -6,14 +6,17 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import book
+import discovery
 from catalog import LAMP, RIDE, ROOM, TASK, evidence, nights
 from example import BUDGET, WORK, credit, exercise, offer_services, reconcile, return_due
 from wwaa import LocalNetwork, OutcomeUnknown, StillWorking
 from wwaa.errors import NoReply, NotDelivered, QuoteExpired, Unreachable
 from wwaa.net.local import Crashed
+from wwaa.standard.encoding import digest
 
 
 class Business(unittest.TestCase):
@@ -121,6 +124,47 @@ class Business(unittest.TestCase):
         self.assertFalse(missing.exists())
 
 
+class DirectoryPolicy(unittest.TestCase):
+    """Exercise only the app's choices after the SDK has verified a lookup."""
+
+    def setUp(self):
+        self.topic = "/demo/ride"
+        self.service = "reserve-ride"
+        self.live = {"type": "wwap.listing", "version": 1, "issuer": "driver", "listing_id": self.service,
+                     "topics": [self.topic], "revision": "9", "withdrawn": False}
+
+    @staticmethod
+    def answer(*records, answers=1, conflicts=()):
+        return SimpleNamespace(report=SimpleNamespace(answers=answers), contradictions=conflicts,
+                               records=[r for r in records if not r["withdrawn"]],
+                               withdrawals=[r for r in records if r["withdrawn"]])
+
+    def choose(self, *results):
+        return discovery.select(results, self.topic, self.service)
+
+    def test_a_miss_or_ambiguous_result_cannot_start_a_purchase(self):
+        live = self.answer(self.live)
+        other = dict(self.live, issuer="another")
+        for result in [self.answer(), self.answer(answers=0), self.answer(other),
+                       self.answer(self.live, other), self.answer(conflicts=[(self.live, self.live)]),
+                       self.answer(dict(self.live, topics=["/demo/other"])),
+                       self.answer(dict(self.live, listing_id="another")),
+                       self.answer(dict(self.live, withdrawn=True))]:
+            with self.subTest(result=result), self.assertRaises(discovery.Unavailable):
+                self.choose(live, result)
+
+    def test_one_newer_withdrawal_wins_in_either_order_and_a_later_offer_reopens(self):
+        live = self.answer(self.live)
+        gone = self.answer(dict(self.live, withdrawn=True, revision="10"))
+        newer = self.answer(dict(self.live, revision="11"))
+        for first, second in [(live, gone), (gone, live)]:
+            selected = self.choose(first, second)
+            self.assertTrue(selected["withdrawn"])
+            with self.assertRaises(discovery.Unavailable):
+                discovery.bind(None, selected, {})
+        self.assertEqual(self.choose(gone, newer)["revision"], "11")
+
+
 class SignedActions(unittest.TestCase):
     def setUp(self):
         folder = TemporaryDirectory()
@@ -129,6 +173,31 @@ class SignedActions(unittest.TestCase):
         book.create(self.path)
         self.net = LocalNetwork()
         self.addCleanup(self.net.close)
+
+    def test_seller_manifest_and_service_must_all_match_before_checkout(self):
+        seller = self.net.agent("seller")
+        other = self.net.agent("other")
+        buyer = self.net.agent("customer", limit=credit(BUDGET))
+        offer_services(seller, self.path, RIDE)
+        offer_services(other, self.path, RIDE)
+        live = {"issuer": seller.identity, "nodes": [seller.identity], "listing_id": "reserve-ride",
+                "kind": "action", "manifest": digest(seller.desk.manifest()),
+                "availability": "open", "withdrawn": False}
+        routes = {seller.identity: self.net.locator(seller)}
+        for route, record in [
+            ({}, live),
+            ({seller.identity: self.net.locator(other)}, live),
+            (routes, dict(live, nodes=[other.identity])),
+            (routes, dict(live, manifest=digest(other.desk.manifest()))),
+            (routes, dict(live, listing_id="reserve-stay")),
+            (routes, dict(live, listing_id="status-ride")),
+            (routes, dict(live, availability="closed")),
+        ]:
+            with self.subTest(record=record), self.assertRaises(discovery.Unavailable):
+                discovery.bind(buyer, record, route)
+        self.assertEqual(discovery.bind(buyer, live, routes), seller.identity)
+        self.assertEqual(buyer.history(), [])
+        self.assertTrue(book.available(self.path, seller.identity, RIDE))
 
     def test_each_example_finishes_once_and_balances(self):
         for offer, dispute, states, cost in [
