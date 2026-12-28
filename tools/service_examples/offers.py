@@ -32,6 +32,21 @@ def search(directory, app, *, audience="demo", now=NOW):
     return {"status": "trial", "capability": offer["capability"], "preview": preview}
 
 
+def service_offer(app):
+    body = template("service", EXAMPLES[app][0])
+    body.update(issuer=f"demo:{app}", endpoint=f"https://publisher.example/{app}")
+    return body
+
+
+def trial(app):
+    """Discover one free observing service in an isolated SDK directory."""
+    sign, verify = demo_callbacks()
+    body = service_offer(app)
+    directory = Directory(verify)
+    directory.ingest(publish(body, lambda message: sign(body["issuer"], message)))
+    return search(directory, app)
+
+
 def exercise(app):
     """A mirror has an old offer. The publisher withdrew it under a newer key."""
     old_sign, old_verify = demo_callbacks()
@@ -41,8 +56,7 @@ def exercise(app):
     def verify(issuer, message, token):
         return any(check(issuer, message, token) for check in trusted)
 
-    body = template("service", EXAMPLES[app][0])
-    body.update(issuer=f"demo:{app}", endpoint=f"https://publisher.example/{app}")
+    body = service_offer(app)
     active = publish(body, lambda message: old_sign(body["issuer"], message))
     ended = withdraw(body, 2, lambda message: new_sign(body["issuer"], message))
     # The two approved sources live entirely in memory.
