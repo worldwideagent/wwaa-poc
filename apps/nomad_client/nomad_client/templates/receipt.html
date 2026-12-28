@@ -1,9 +1,11 @@
 {% extends "base.html" %}
+{% from "partials/signed_twice.html" import warn as signed_twice_warning %}
 {% from "partials/amount.html" import show as amount %}
 {% from "partials/coverage_breach.html" import show as coverage_breach %}
 {% set breached_holds = receipt.breached_holds if receipt else (stay.breached_holds if stay else []) %}
 {% set breached = receipt.breached if receipt else breached_holds %}
 {% block content %}
+{{ signed_twice_warning(signed_twice) }}
 <section class="nm-card">
   <h1 class="nm-page-title">Receipt &amp; Bill of Materials</h1>
   {{ coverage_breach(breached_holds) }}

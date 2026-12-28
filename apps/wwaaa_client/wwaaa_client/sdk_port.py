@@ -853,6 +853,12 @@ class SdkLocalAgentPort:
         with self._guard():
             return self._operation(operation_id)
 
+    def list_operations(self) -> tuple[OperationView, ...]:
+        with self._guard():
+            # 200 is the most the node gives in one answer.
+            rows = self._api().list_operations(limit=200).operations
+            return tuple(self._from_operation(row, self._drafts.get(row.operation_id)) for row in rows)
+
     def reconcile(self, operation_id: str, *, idempotency_key: str) -> OperationView:
         with self._guard():
             return self._reconcile(operation_id, idempotency_key)
@@ -1082,6 +1088,7 @@ class SdkLocalAgentPort:
         reason = payload.get("reason")
         summary = stage_text or (reason if isinstance(reason, str) else "")
         action = payload.get("action_kind")
+        hold_id = payload.get("hold_id")
         hold_state = None
         payee = returned = unpaid = secured = ("", "")
         if str(event.kind) == "hold.updated":
@@ -1113,6 +1120,8 @@ class SdkLocalAgentPort:
             unpaid_pointer=unpaid[1],
             secured_display=secured[0],
             secured_pointer=secured[1],
+            reason=reason if isinstance(reason, str) else "",
+            hold_id=hold_id if isinstance(hold_id, str) else "",
         )
 
     def _episode_revisions(self) -> dict[str, Any]:

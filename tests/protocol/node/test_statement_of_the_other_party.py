@@ -194,9 +194,8 @@ def _run_peer_arrival_before_signing(
     first_intent_digest = evaluations[0].decision_record["action_intent_digest"]
     signed_intent_digest = evaluations[1].decision_record["action_intent_digest"]
     assert first_intent_digest != signed_intent_digest
-    # An operation that is already stored keeps its first intent digest, as after any stop.
-    stored_intent_digest = first_intent_digest if already_stored else signed_intent_digest
-    assert alex_operation["action_intent_digest"] == alex_response.action_intent_digest == stored_intent_digest
+    # Also an operation that was already stored names the intent that was signed, as the signer's log does.
+    assert alex_operation["action_intent_digest"] == alex_response.action_intent_digest == signed_intent_digest
     assert signed_evaluations[0].authorization["action_intent_digest"] == signed_intent_digest
     assert alex_envelope["payload"] == sam_envelope["payload"]
     assert alex_operation["budget_reservation"] is None

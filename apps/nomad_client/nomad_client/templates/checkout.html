@@ -1,9 +1,11 @@
 {% extends "base.html" %}
+{% from "partials/signed_twice.html" import warn as signed_twice_warning %}
 {% from "partials/amount.html" import show as amount %}
 {% from "partials/coverage_breach.html" import show as coverage_breach %}
 {# With a breach and no other hold of these terms still open, checkout can pay nothing more. #}
 {% set all_closed = stay and stay.breached_holds and not holds | selectattr("term_cid", "equalto", stay.term_cid) | selectattr("state", "in", ("OPEN", "FROZEN")) | list %}
 {% block content %}
+{{ signed_twice_warning(signed_twice) }}
 <section class="nm-card">
   <h1 class="nm-page-title">Checkout — Undisputed Part</h1>
   {% if all_closed %}

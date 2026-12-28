@@ -3,9 +3,9 @@
 <h1>Receipt</h1>
 {% if checkout_operation %}
   <article class="card">
-    <p class="state-chip" data-state="{{ checkout_operation.decision }}">Decision {{ checkout_operation.decision }}</p>
-    <p class="state-chip" data-state="{{ checkout_operation.stage }}">Stage {{ checkout_operation.stage }}</p>
-    {% if receipt.awaiting_host and checkout_operation.decision == "ALLOW" and checkout_operation.stage == "CONFIRMED" %}
+    <p class="state-chip"{% if not signed_twice %} data-state="{{ checkout_operation.decision }}"{% endif %}>Decision {{ checkout_operation.decision }}</p>
+    <p class="state-chip"{% if not signed_twice %} data-state="{{ checkout_operation.stage }}"{% endif %}>Stage {{ checkout_operation.stage }}</p>
+    {% if receipt.awaiting_host and not signed_twice and checkout_operation.decision == "ALLOW" and checkout_operation.stage == "CONFIRMED" %}
       <p>Checkout signed; waiting for the host to co-sign</p>
     {% elif checkout_operation.reason_codes %}
       <ul class="reasons">

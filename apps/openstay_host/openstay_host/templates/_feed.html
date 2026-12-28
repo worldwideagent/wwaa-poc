@@ -1,11 +1,13 @@
 {% from "_amount.html" import display as amount %}
 <section id="stay-feed" class="feed" hx-get="/stays/feed?cursor={{ next_cursor }}" hx-trigger="every 2s" hx-swap="outerHTML" aria-live="polite">
+  {% include "_double_statement.html" %}
   {% for stay in stays %}
     <article class="card stay-card">
       <header class="stay-heading">
         <h2>{{ stay.title }}</h2>
         {% if stay.guest %}<p>Guest: {{ stay.guest }}</p>{% endif %}
       </header>
+      {% with double_statements=stay.double_statements %}{% include "_double_statement.html" %}{% endwith %}
       {% if not stay.finished and stay.access_event_id and not stay.access_sent %}
         {% with heading=true %}{% include "_access_form.html" %}{% endwith %}
       {% endif %}

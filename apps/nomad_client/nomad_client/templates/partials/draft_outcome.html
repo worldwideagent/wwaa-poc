@@ -2,7 +2,9 @@
 <section class="nm-card" aria-label="Node gate decision">
   <div class="nm-chip-row">
     <h2 class="nm-card-title">Node Gate Result</h2>
-    {% if draft_outcome.decision == 'ALLOW' %}
+    {% if 'EQUIVOCATION_PROVEN' in draft_outcome.reason_codes %}
+      <span class="nm-badge nm-badge-danger">{{ draft_outcome.decision }} · see the warning</span>
+    {% elif draft_outcome.decision == 'ALLOW' %}
       <span class="nm-badge nm-badge-ok">ALLOW</span>
     {% elif draft_outcome.decision == 'DENY' %}
       <span class="nm-badge nm-badge-danger">DENY</span>

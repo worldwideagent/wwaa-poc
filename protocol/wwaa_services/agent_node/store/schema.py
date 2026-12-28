@@ -86,6 +86,7 @@ CREATE TABLE IF NOT EXISTS operations (
     dispatched_evidence_json TEXT,
     target_kind TEXT,
     target_endpoint TEXT,
+    draft_expires_at INTEGER,
     recorded_epoch INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_operations_stage ON operations(stage);

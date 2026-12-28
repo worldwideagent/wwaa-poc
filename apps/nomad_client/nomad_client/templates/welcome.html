@@ -1,7 +1,9 @@
 {% extends "base.html" %}
+{% from "partials/signed_twice.html" import warn as signed_twice_warning %}
 {% from "partials/amount.html" import show as amount %}
 {% from "partials/coverage_breach.html" import show as coverage_breach %}
 {% block content %}
+{{ signed_twice_warning(signed_twice) }}
 <section class="nm-card">
   <h1 class="nm-page-title">Move your live stay, keep your guarantees</h1>
   <p class="nm-lead">

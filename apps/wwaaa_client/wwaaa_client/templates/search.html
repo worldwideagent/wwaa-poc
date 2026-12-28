@@ -5,6 +5,9 @@
 {% if error %}
   <p class="notice" role="alert">{{ error }}</p>
 {% endif %}
+{% if double_signed_unreadable %}
+  <p class="meta">The node could not be asked about two signed statements.</p>
+{% endif %}
 <form class="card stack" method="post" action="/search">
   <input type="hidden" name="csrf" value="{{ csrf_token }}">
   <input type="hidden" name="idempotency_key" value="{{ idempotency_key }}">

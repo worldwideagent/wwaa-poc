@@ -38,6 +38,7 @@ from wwaa_app_sdk import (
 from wwaa_app_sdk import MandateRequestInput as SdkMandateRequestInput
 
 from nomad_client.port import (
+    EQUIVOCATION_PROVEN,
     ApprovalHandoff,
     BalanceView,
     BundleImportView,
@@ -456,7 +457,8 @@ class SdkNomadPort:
         return self._submit_draft(draft, idempotency_key)
 
     def list_operations(self) -> list[OperationView]:
-        response = self._call("operation list", self._client.list_operations)
+        # 200 is the most the node gives in one answer.
+        response = self._call("operation list", lambda: self._client.list_operations(limit=200))
         return [operation_view(item, index=index) for index, item in enumerate(response.operations)]
 
     def get_operation(self, operation_id: str) -> OperationView | None:
@@ -643,7 +645,9 @@ class SdkNomadPort:
         candidates = [
             item
             for item in operations
-            if item.term_cid and item.action_kind in {ActionKind.PAY_HOLD, ActionKind.OBSERVE}
+            if item.term_cid
+            and item.action_kind in {ActionKind.PAY_HOLD, ActionKind.OBSERVE}
+            and EQUIVOCATION_PROVEN not in {code.value for code in item.reason_codes}
         ]
         if not candidates:
             return None

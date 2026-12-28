@@ -56,7 +56,8 @@ def _drafts(port: FixturePort) -> list[dict[str, object]]:
 
 def test_search_post_submits_discover_and_get_does_not(client: TestClient, port: FixturePort) -> None:
     first = client.get("/search")
-    assert port.calls == []
+    # The first page reads the node for a warning to the owner. It writes nothing.
+    assert {name for name, _payload in port.calls} <= {"list_operations", "events"}
     response = _post(client, "/search", first.text, region="lakes")
     assert response.status_code == 200
     assert "Historic Timber" in response.text

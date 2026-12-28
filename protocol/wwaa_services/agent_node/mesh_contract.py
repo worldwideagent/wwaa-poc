@@ -238,7 +238,7 @@ class ApprovalRequestsListResponse(_StrictServiceModel):
     """List of approval request summaries for the owner console inbox.
 
     ``open_amounts`` comes from the node's own store, oldest first. It needs no
-    ledger, and no clock ends an entry: only a final answer does.
+    ledger. Once an operation is signed, no clock ends its entry: only a final answer does.
     """
 
     requests: list[ApprovalRequestSummary]

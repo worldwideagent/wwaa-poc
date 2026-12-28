@@ -371,6 +371,7 @@ def event_view(value: AgentEvent, index: int = 0) -> EventItem:
             counterparty_text = body["title"]
     stage = value.payload.get("stage")
     summary, fields = _hold_ending(value) or (stage if isinstance(stage, str) else value.kind, ())
+    reason, hold_id = value.payload.get("reason"), value.payload.get("hold_id")
     return EventItem(
         seq=int(value.seq),
         event_id=value.event_id,
@@ -381,6 +382,9 @@ def event_view(value: AgentEvent, index: int = 0) -> EventItem:
         recorded_at=None,
         summary=summary,
         counterparty_text=counterparty_text,
+        reason=reason if isinstance(reason, str) else None,
+        hold_id=hold_id if isinstance(hold_id, str) else None,
+        term_cid=value.term_cid,
         amounts=[
             NamedAmount(label=HOLD_FIGURE_LABELS[field], amount_micro=amount)
             for field in fields

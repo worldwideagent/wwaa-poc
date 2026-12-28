@@ -1,0 +1,8 @@
+{% for item in double_statements %}
+  <section class="unknown-help" data-double-statement="{{ item.operation_id }}">
+    <h2>Warning: two different statements signed</h2>
+    <p>Your node signed two different statements about the same observation. This concerns {% if item.hold_id %}hold <code>{{ item.hold_id }}</code>{% else %}operation <code>{{ item.operation_id }}</code>{% endif %}. The statement of this operation is not sent again.</p>
+    <p>The ledger can take the two statements as proof against you, the owner of the node, and you can lose a bond.</p>
+    <p>Your node keeps to one of the two statements. If you confirm the observation again, it does not sign a different one. Keep the data of your node for a dispute.</p>
+  </section>
+{% endfor %}

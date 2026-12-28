@@ -27,6 +27,7 @@ from wwaaa_client.port import (
 from wwaaa_client.proposer import PAYLOAD_CATALOGUE, Goal, ProposerResult, UntrustedItem, reveal_hidden_text
 from wwaaa_client.proposer.scripted import RAW_DRAFT_SUBMISSION_REQUIRED
 from wwaaa_client.sdk_port import NodeAccessError
+from wwaaa_client.web.double_signed import SIGNED_TWICE, alarms, for_term, steps_only
 from wwaaa_client.web.flow import (
     booking_ready,
     feed,
@@ -165,9 +166,11 @@ def trips(request: Request) -> Response:
     """One row per booking. The link name is stable; the id is not the label."""
     port = port_of(request)
     page = feed(port)
+    found = alarms(port, page.events)
+    steps = steps_only(page.events, found)
     rows: list[dict[str, object]] = []
     seen: set[str] = set()
-    for event in page.events:
+    for event in steps:
         operation_id = event.operation_id or ""
         if operation_id == "" or operation_id in seen or not valid_id(operation_id):
             continue
@@ -176,7 +179,7 @@ def trips(request: Request) -> Response:
             continue
         seen.add(operation_id)
         title, host = _booking_names(port, operation)
-        words, amount, pointer, more = _stay_progress(operation, page.events, host)
+        words, amount, pointer, more = _stay_progress(operation, steps, host)
         rows.append(
             {
                 "kind": _kind_word(event.kind),
@@ -193,7 +196,7 @@ def trips(request: Request) -> Response:
                 "link": "Open booking",
             }
         )
-    return render_page(request, "trips.html", title="Trips", rows=rows)
+    return render_page(request, "trips.html", title="Trips", rows=rows, double_signed=found)
 
 
 @reads.get("/trips/{operation_id}")
@@ -213,7 +216,9 @@ def trip_detail(request: Request, operation_id: str) -> Response:
         show_trip_link=False,
         sealed_links=_sealed_for(page, operation),
     )
-    context.update(_trip_guidance(operation, page.events, holds))
+    found = for_term(alarms(port, page.events), operation.term_cid)
+    steps = steps_only(page.events, found)
+    context.update(_trip_guidance(operation, steps, holds))
     return render_page(
         request,
         "trip.html",
@@ -221,9 +226,11 @@ def trip_detail(request: Request, operation_id: str) -> Response:
         title_text=cap_text(title),
         host_id=host,
         holds=holds,
-        rows=_story_rows(page.events, operation, host),
+        rows=_story_rows(steps, operation, host),
         has_receipt=port.receipt(operation_id) is not None,
         ready=booking_ready(operation),
+        double_signed=(),
+        panel_double_signed=found,
         **context,
     )
 
@@ -249,7 +256,9 @@ def trip_live(request: Request, operation_id: str, cursor: str = "") -> Response
         sealed_links=sealed,
     )
     if operation is not None:
-        context.update(_trip_guidance(operation, whole.events, _term_holds(port, operation)))
+        found = for_term(alarms(port, whole.events), operation.term_cid)
+        context.update(_trip_guidance(operation, steps_only(whole.events, found), _term_holds(port, operation)))
+        context["panel_double_signed"] = found
     return render_fragment("operation_panel.html", **_fragment_context(request, context))
 
 
@@ -319,9 +328,10 @@ def checkout_get(request: Request, operation_id: str) -> Response:
     }
     # The feed can know of one more: a hold that was divided, or one whose row the node cannot read just
     # now. An event does not name the hold, so the page then says nothing about either.
+    events = port.events(None).events
     told = [
         event
-        for event in port.events(None).events
+        for event in events
         if event.kind == "hold.updated" and _same_stay(event, operation) and _shared_ending(event, "")
     ]
     if len(told) > len(ended_apart):
@@ -336,6 +346,7 @@ def checkout_get(request: Request, operation_id: str) -> Response:
         stay=stay,
         refundable=refundable,
         ended_apart=ended_apart,
+        double_signed=for_term(alarms(port, events), operation.term_cid),
     )
 
 
@@ -402,6 +413,8 @@ def receipt_page(request: Request, operation_id: str) -> Response:
         bom_summary=_reliance_line(receipt, port.principal().account_id),
         checkout_operation=checkout_operation,
         inspector_href=inspector_href,
+        double_signed=for_term(alarms(port), receipt.bom.term_cid),
+        signed_twice=checkout_operation is not None and SIGNED_TWICE in checkout_operation.reason_codes,
     )
 
 

@@ -9,7 +9,7 @@ arithmetic on monetary amounts.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
@@ -23,10 +23,12 @@ from starlette.datastructures import UploadFile
 from nomad_client.fixture_port import InMemoryNomadPort
 from nomad_client.formatting import cap_untrusted_text, shorten_digest
 from nomad_client.port import (
+    EQUIVOCATION_PROVEN,
     DraftIntentInput,
     DraftOutcome,
     MandateRequestInput,
     NomadNodePort,
+    OperationView,
     SealedPlaintext,
 )
 from nomad_client.sdk_port import NodeConnectionError
@@ -39,6 +41,7 @@ from nomad_client.security import (
     new_operation_key,
     verify_csrf_token,
 )
+from nomad_client.signed_twice import read_signed_twice
 
 PACKAGE_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = PACKAGE_DIR / "templates"
@@ -108,6 +111,22 @@ def create_app(
     app.add_middleware(NomadSecurityMiddleware, public_origin=public_origin)
     app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
+    def _signed_twice_context(
+        template_name: str,
+        context: dict[str, Any],
+        all_operations: Sequence[OperationView] | None = None,
+    ) -> dict[str, Any]:
+        operations = all_operations if all_operations is not None else context.get("operations")
+        found = read_signed_twice(node_port, operations, context.get("events"))
+        stay, receipt = context.get("stay"), context.get("receipt")
+        term_cid = receipt.term_cid if receipt else stay.term_cid if stay else None
+        own = [row for row in found if term_cid and row.term_cid == term_cid]
+        # The first page and the trip page list every operation; the other two belong to one booking.
+        return {
+            "signed_twice": found if template_name in {"welcome.html", "stay.html"} else own,
+            "signed_twice_ids": {row.operation_id for row in found},
+        }
+
     def render_page(
         request: Request,
         template_name: str,
@@ -116,6 +135,7 @@ def create_app(
         active_tab: str,
         status_code: int = 200,
         no_store: bool = False,
+        all_operations: Sequence[OperationView] | None = None,
     ) -> HTMLResponse:
         csrf_token, created = get_or_create_csrf_token(request)
         base_context: dict[str, Any] = {
@@ -128,6 +148,8 @@ def create_app(
             "attached_node": attached_node,
         }
         base_context.update(context)
+        if template_name in {"welcome.html", "stay.html", "checkout.html", "receipt.html"}:
+            base_context.update(_signed_twice_context(template_name, base_context, all_operations))
         base_context["notices"] = getattr(node_port, "notices", [])
         html = jinja_env.get_template(template_name).render(**base_context)
         response = HTMLResponse(content=html, status_code=status_code)
@@ -274,6 +296,7 @@ def create_app(
     @app.get("/stay", response_class=HTMLResponse)
     def stay_timeline(request: Request) -> HTMLResponse:
         feed = node_port.get_events(cursor=None)
+        all_operations = node_port.list_operations()
         return render_page(
             request,
             "stay.html",
@@ -282,14 +305,17 @@ def create_app(
                 "stay": node_port.get_active_stay(),
                 "dispute": node_port.get_active_dispute(),
                 "holds": node_port.list_holds(),
-                "operations": node_port.list_operations(),
+                # Check all fetched operations for warnings, but keep the trip page to the newest 50.
+                "operations": all_operations[-50:],
                 "events": feed.events,
                 "next_cursor": feed.next_cursor,
                 "has_more": feed.has_more,
                 "stream_complete": feed.stream_complete,
                 "reconcile_notice": None,
+                "reconcile_notice_affected": False,
             },
             active_tab="stay",
+            all_operations=all_operations,
         )
 
     @app.get("/stay/events", response_class=HTMLResponse)
@@ -298,8 +324,12 @@ def create_app(
         feed = node_port.get_events(cursor=cursor)
         if cursor is not None and not feed.events:
             return Response(status_code=286 if feed.stream_complete else 204)
-        all_feed = node_port.get_events(cursor=None)
+        all_feed = feed if cursor is None else node_port.get_events(cursor=None)
+        found = read_signed_twice(node_port, events=all_feed.events)
         html = jinja_env.get_template("partials/event_feed.html").render(
+            signed_twice=found,
+            signed_twice_ids={row.operation_id for row in found},
+            include_signed_twice_oob=True,
             events=all_feed.events,
             next_cursor=all_feed.next_cursor,
             has_more=all_feed.has_more,
@@ -321,6 +351,16 @@ def create_app(
         idem_key = operation_key or new_operation_key()
         op = node_port.reconcile_operation(operation_id, idempotency_key=idem_key)
         feed = node_port.get_events(cursor=None)
+        all_operations = node_port.list_operations()
+        flagged = read_signed_twice(node_port, all_operations, feed.events)
+        affected = EQUIVOCATION_PROVEN in op.reason_codes or any(
+            row.operation_id == op.operation_id for row in flagged
+        )
+        notice = (
+            f"Operation {op.operation_id} checked ({op.stage}): statement not sent again; see the warning above."
+            if affected
+            else f"Operation {op.operation_id} reconciled: {op.stage} ({op.summary})"
+        )
         return render_page(
             request,
             "stay.html",
@@ -329,14 +369,16 @@ def create_app(
                 "stay": node_port.get_active_stay(),
                 "dispute": node_port.get_active_dispute(),
                 "holds": node_port.list_holds(),
-                "operations": node_port.list_operations(),
+                "operations": all_operations[-50:],
                 "events": feed.events,
                 "next_cursor": feed.next_cursor,
                 "has_more": feed.has_more,
                 "stream_complete": feed.stream_complete,
-                "reconcile_notice": f"Operation {op.operation_id} reconciled: {op.stage} ({op.summary})",
+                "reconcile_notice": notice,
+                "reconcile_notice_affected": affected,
             },
             active_tab="stay",
+            all_operations=all_operations,
         )
 
     # ------------------------------------------------------------------

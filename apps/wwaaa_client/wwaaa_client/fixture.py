@@ -435,6 +435,10 @@ class FixturePort:
             return None
         return _operation_view(op)
 
+    def list_operations(self) -> tuple[OperationView, ...]:
+        self._note("list_operations", {})
+        return tuple(_operation_view(op) for op in self.world.ops.values())
+
     def reconcile(self, operation_id: str, *, idempotency_key: str) -> OperationView:
         self._note("reconcile", {"operation_id": operation_id, "idempotency_key": idempotency_key})
         op = self.world.ops.get(operation_id)

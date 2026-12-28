@@ -11,6 +11,7 @@ surfaced to the owner's application via the pull-based event feed.
 from __future__ import annotations
 
 import logging
+import sqlite3
 import threading
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
@@ -30,6 +31,7 @@ from wwaa_core.wwap import pin as pin_terms
 from wwaa_core.wwap.envelope import payload_digest_for
 from wwaa_core.wwap.messages import hold_instruction as build_hold_instruction_env
 
+from wwaa_services.agent_node.api_contract import CLOSED_HOLD_STATES
 from wwaa_services.agent_node.border_contract import (
     BorderEnvelopeResponse,
     BorderNotificationsResponse,
@@ -133,6 +135,9 @@ class BorderIntake:
     def __init__(self, engine: AgentNodeEngine) -> None:
         self._engine = engine
         self._evidence_settlement_lock = threading.Lock()
+        # Observations with both signatures and no settlement operation yet, as "term_cid:slot".
+        self._waiting_observations: set[str] = set()
+        self._waiting_lock = threading.Lock()
 
     def _expected_border_audience(self, env_type: str) -> str:
         """Select the expected WWAP audience by declared envelope type (Ruling 19).
@@ -647,15 +652,24 @@ class BorderIntake:
             return
         sigs, settled = stored
         if not settled and len(sigs) >= 2:
-            self._maybe_settle_cosigned_observation(
-                obs_key=f"{term_cid}:{slot}",
-                term_cid=term_cid,
-                slot=slot,
-                statement=statement,
-                statement_digest=statement_digest,
-                sigs=sigs,
-                epoch=epoch,
-            )
+            obs_key = f"{term_cid}:{slot}"
+            try_again = True  # Also if this attempt ends with an error: the next poll tries it.
+            try:
+                try_again = self._maybe_settle_cosigned_observation(
+                    obs_key=obs_key,
+                    term_cid=term_cid,
+                    slot=slot,
+                    statement=statement,
+                    statement_digest=statement_digest,
+                    sigs=sigs,
+                    epoch=epoch,
+                )
+            finally:
+                with self._waiting_lock:
+                    if try_again:
+                        self._waiting_observations.add(obs_key)
+                    else:
+                        self._waiting_observations.discard(obs_key)
 
     @staticmethod
     def hold_id_for_slot(pinned_terms: dict[str, Any], slot: str) -> str | None:
@@ -735,6 +749,14 @@ class BorderIntake:
             declared_slots=declared_slots,
         )
 
+    def _waits_for_its_hold(self, term_cid: str, slot: str) -> bool:
+        """Say whether this node is the payee by its own terms and does not know the hold of ``slot`` yet."""
+        pinned = self._engine.store.get_pinned_terms(term_cid)
+        if pinned is None or pinned["source_account_id"] != self._engine.account_id:
+            return False
+        hold_id = self.hold_id_for_slot(pinned["terms"], slot)
+        return hold_id is not None and self._engine.store.get_known_hold(hold_id) is None
+
     def _maybe_settle_cosigned_observation(
         self,
         *,
@@ -745,28 +767,35 @@ class BorderIntake:
         statement_digest: str,
         sigs: list[dict[str, Any]],
         epoch: int,
-    ) -> None:
+    ) -> bool:
         """Settle the bound hold via unsigned ``vouch.instruction`` + ``LedgerOpRequest.evidence`` (Rulings 15 & 19).
 
         Verifies the co-signed observation against the genesis ledger issuer and
         submits an unsigned ``HOLD_SETTLE`` instruction (``att: []``) together
         with ``evidence=[LedgerEvidenceItem(record_type="obs.cosigned", ...)]``
         to the ledger sequencer with ZERO delegate signer calls.
+
+        Returns True only if the same call can succeed later: the hold is not known yet, the
+        status or the hold could not be read, or ``epoch`` was read before the hour in which a
+        signature was made. Everything else is final, or a settlement operation is stored and
+        ``recover_evidence_settlements`` looks after it.
         """
         if self._engine.store.is_observation_consumed(statement_digest):
-            return
+            return False
         pinned_row = self._engine.store.get_pinned_terms(term_cid)
         if pinned_row is None:
-            return
+            return False
         pinned_terms = pinned_row["terms"]
         declared_slots = tuple(pinned_terms.get("observation_slots") or ())
+        # Read before the search below: another poll can find the hold directly after it.
+        hold_was_unknown = self._waits_for_its_hold(term_cid, slot)
         target_hold = self._select_bound_hold_for_slot(
             term_cid=term_cid,
             slot=slot,
             pinned_terms=pinned_terms,
         )
         if target_hold is None:
-            return
+            return hold_was_unknown
         payer_id = target_hold["payer_account_id"]
 
         try:
@@ -775,7 +804,7 @@ class BorderIntake:
                 self._engine.account_id, respect_pause=False
             )
         except StatusUnavailableError:
-            return
+            return True
 
         merged_keys: dict[str, dict[str, Any]] = {}
         merged_keys.update(payer_status.keys)
@@ -799,7 +828,7 @@ class BorderIntake:
                 report.reason_code,
                 report.missing,
             )
-            return
+            return report.reason_code is ReasonCode.NOT_YET_VALID
 
         cosigned_payload = validate(
             "obs.cosigned",
@@ -812,7 +841,7 @@ class BorderIntake:
         cosigned_digest = digest_text(record_digest("obs.cosigned", cosigned_payload))
         op_id = _evidence_settlement_operation_id(statement_digest)
         if op_id is None:
-            return
+            return False
         # Amount is the ledger's undisputed principal (principal minus frozen slices).
         # A failed read must not fall back to the original store principal.
         try:
@@ -822,10 +851,12 @@ class BorderIntake:
                 "ledger hold read failed before evidence settlement of %s",
                 target_hold["hold_id"],
             )
-            return
+            return True
+        if open_hold_view.state in CLOSED_HOLD_STATES:
+            return False  # It closed while this node was not running, for example by its default.
         settle_amount = _undisputed_settle_amount(open_hold_view)
         if settle_amount is None:
-            return
+            return False
         # Unsigned vouch.instruction (HOLD_SETTLE, att=[]) accompanied by self-authenticating
         # obs.cosigned evidence per SERVICE-CONTRACTS.md §10c & Ruling 15 (ZERO delegate signer calls).
         settle_env = build_hold_instruction_env(
@@ -866,7 +897,7 @@ class BorderIntake:
         with self._engine.store.write_tx():
             if self._engine.store.get_operation(op_id) is not None:
                 # Another request already owns or finished this settlement; do not regress or resend it.
-                return
+                return False
             self._engine.store.save_operation(op_record)
 
         try:
@@ -894,7 +925,7 @@ class BorderIntake:
                     sigs=sigs,
                     epoch=epoch,
                 )
-                return
+                return False
             status_code = _ledger_error_status(exc)
             is_reject = _is_ledger_refusal(status_code)
             op_record["stage"] = Stage.DENIED.value if is_reject else Stage.UNKNOWN.value
@@ -905,7 +936,7 @@ class BorderIntake:
                 [r.value for r in reason_codes] if reason_codes else [ReasonCode.EFFECT_UNKNOWN.value]
             )
             self._engine.store.save_operation(op_record)
-            return
+            return False
         except Exception as exc:
             logging.getLogger(__name__).warning("ledger settlement submission error for %s: %s", op_id, exc)
             op_record["stage"] = Stage.UNKNOWN.value
@@ -913,7 +944,7 @@ class BorderIntake:
             op_record["sub_state"] = SubState.PENDING.value
             op_record["reason_codes"] = [ReasonCode.EFFECT_UNKNOWN.value]
             self._engine.store.save_operation(op_record)
-            return
+            return False
 
         if ledger_resp.status == "REJECTED":
             op_record["stage"] = Stage.DENIED.value
@@ -923,7 +954,7 @@ class BorderIntake:
                 [r.value for r in ledger_resp.reason_codes] or [ReasonCode.COSIGN_MISSING.value]
             )
             self._engine.store.save_operation(op_record)
-            return
+            return False
 
         if ledger_resp.status != "FINAL":
             # ACCEPTED (not yet final) or any non-FINAL status remains UNKNOWN; hold remains OPEN.
@@ -932,7 +963,7 @@ class BorderIntake:
             op_record["sub_state"] = SubState.PENDING.value
             op_record["reason_codes"] = [ReasonCode.EFFECT_UNKNOWN.value]
             self._engine.store.save_operation(op_record)
-            return
+            return False
 
         # FINAL from ledger: verify the hold shows the effect (full close, or remainder around a slice).
         try:
@@ -946,7 +977,7 @@ class BorderIntake:
         if not hold_settled:
             # Ledger accepted the observation record without settling the hold: leave hold OPEN.
             self._park_evidence_settlement_unknown(op_record)
-            return
+            return False
 
         receipts: list[dict[str, Any]] = []
         if ledger_resp.receipt is not None:
@@ -985,6 +1016,7 @@ class BorderIntake:
             epoch=epoch,
         )
         self._engine.status.sync_holds_and_clock()
+        return False
 
     def _evidence_settlement_applied(
         self,
@@ -1068,6 +1100,55 @@ class BorderIntake:
                     self._finish_recovered_evidence_settlement(op, answer)
                 elif answer.status == "REJECTED":
                     self._reject_recovered_evidence_settlement(op, list(answer.reason_codes))
+
+    def remember_waiting_observations(self) -> None:
+        """Look at the start for observations that have both signatures and are not settled."""
+        keys = self._engine.store.unsettled_cosigned_observation_keys()
+        with self._waiting_lock:
+            self._waiting_observations.update(keys)
+
+    def settle_waiting_observations(self, ledger_epoch: int) -> None:
+        """Try once more to settle each observation that is still without a settlement operation.
+
+        All of them are taken out first. A settlement ends with a poll of its own, and that one,
+        like a poll on another thread, finds nothing here and does not wait. If a new signature
+        starts the same settlement meanwhile, the stored operation lets only one of them send it.
+        """
+        with self._waiting_lock:
+            taken, self._waiting_observations = self._waiting_observations, set()
+        try_again: set[str] = set()
+        for obs_key in taken:
+            try:
+                if self._settle_waiting_observation(obs_key, ledger_epoch):
+                    try_again.add(obs_key)
+            except sqlite3.OperationalError as exc:
+                # Another process holds the lock, or the disk is full. That can end.
+                try_again.add(obs_key)
+                logging.getLogger(__name__).warning("observation %s waits for the database: %r", obs_key, exc)
+            except Exception as exc:
+                # One broken row must not fail every poll, and with it every request of the owner.
+                logging.getLogger(__name__).warning(
+                    "observation %s cannot be settled; the next start tries it again: %r", obs_key, exc
+                )
+        with self._waiting_lock:
+            self._waiting_observations |= try_again
+
+    def _settle_waiting_observation(self, obs_key: str, ledger_epoch: int) -> bool:
+        """Settle one waiting observation as it is stored now. True if it goes on waiting."""
+        observation = self._engine.store.get_observation(obs_key)
+        if observation is None or observation["settled"] or len(observation["signatures"]) < 2:
+            return False
+        if self._waits_for_its_hold(observation["term_cid"], observation["slot"]):
+            return True  # Every poll looks for the hold anyway, so this costs no ledger call of its own.
+        return self._maybe_settle_cosigned_observation(
+            obs_key=obs_key,
+            term_cid=observation["term_cid"],
+            slot=observation["slot"],
+            statement=observation["statement"],
+            statement_digest=observation["statement_digest"],
+            sigs=observation["signatures"],
+            epoch=ledger_epoch,
+        )
 
     def _reject_recovered_evidence_settlement(
         self, op: dict[str, Any], reasons: list[ReasonCode]

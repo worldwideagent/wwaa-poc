@@ -1,4 +1,5 @@
 {% from "partials/amount.html" import show as amount %}
+{% from "partials/signed_twice.html" import warn as signed_twice_warning %}
 <section
   id="nomad-event-feed"
   class="nm-card"
@@ -29,7 +30,13 @@
             <span>#{{ ev.seq }} · {{ ev.kind }}</span>
             {% if ev.recorded_at %}<span>{{ ev.recorded_at }}</span>{% endif %}
           </div>
-          <div>{{ ev.summary }}</div>
+          {% if ev.reason == "EQUIVOCATION_PROVEN" %}
+            <div>Warning: two different statements about one observation were signed.</div>
+          {% elif ev.kind == "operation.updated" and signed_twice_ids and ev.operation_id in signed_twice_ids %}
+            <div>This operation signed a statement that differs from another one of your node.</div>
+          {% else %}
+            <div>{{ ev.summary }}</div>
+          {% endif %}
           {% for item in ev.amounts %}
             <div>{{ item.label }}: {{ amount(item.amount_micro) }}</div>
           {% endfor %}
@@ -49,3 +56,6 @@
     <p class="nm-lead">No events recorded on your node yet.</p>
   {% endif %}
 </section>
+{% if include_signed_twice_oob and signed_twice %}
+{{ signed_twice_warning(signed_twice, oob=true) }}
+{% endif %}

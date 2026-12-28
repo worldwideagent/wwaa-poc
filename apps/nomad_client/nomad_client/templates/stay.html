@@ -1,7 +1,9 @@
 {% extends "base.html" %}
+{% from "partials/signed_twice.html" import warn as signed_twice_warning %}
 {% from "partials/amount.html" import show as amount %}
 {% from "partials/coverage_breach.html" import show as coverage_breach %}
 {% block content %}
+{{ signed_twice_warning(signed_twice, slot=true) }}
 <section class="nm-card">
   <h1 class="nm-page-title">Trip Timeline</h1>
   {% if stay %}
@@ -68,7 +70,7 @@
 </section>
 
 {% if reconcile_notice %}
-  <div class="nm-alert nm-alert-ok" role="status">{{ reconcile_notice }}</div>
+  <div class="nm-alert {% if reconcile_notice_affected %}nm-alert-danger{% else %}nm-alert-ok{% endif %}" role="status">{{ reconcile_notice }}</div>
 {% endif %}
 
 {% if operations %}
@@ -79,7 +81,9 @@
       <div class="nm-chip-row">
         <span class="nm-mono">{{ op.operation_id }}</span>
         <span class="nm-badge">{{ op.action_kind }}</span>
-        {% if op.stage == 'UNKNOWN' %}
+        {% if op.operation_id in signed_twice_ids and op.stage != 'UNKNOWN' %}
+          <span class="nm-badge nm-badge-danger">{{ op.stage }} · see the warning</span>
+        {% elif op.stage == 'UNKNOWN' %}
           <span class="nm-badge nm-badge-warn">UNKNOWN — DO NOT RETRY BLINDLY</span>
         {% elif op.stage in ('CONFIRMED', 'SETTLED') %}
           <span class="nm-badge nm-badge-ok">{{ op.stage }}</span>

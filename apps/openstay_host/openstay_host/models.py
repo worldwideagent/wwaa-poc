@@ -116,6 +116,8 @@ class Listing:
     all_in_total: DisplayAmount | None
     published: bool
     has_mandate: bool = True
+    # From the same operation list: those whose reason codes name two different statements.
+    double_signed: tuple["Operation", ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
