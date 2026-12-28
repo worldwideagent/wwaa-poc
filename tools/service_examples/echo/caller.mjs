@@ -1,4 +1,4 @@
-// Test-only caller. A single invitation, a free echo, and a loopback address.
+// Test-only caller. A single invitation, one echo, and a loopback address.
 import assert from 'node:assert/strict';
 import { createPrivateKey } from 'node:crypto';
 import {
@@ -16,9 +16,10 @@ import { first, decode, encode, bytes, id, now, check, digest } from './bytes.mj
 import { binding } from './binding.mjs';
 import { Echo } from './exchange.mjs';
 
-const [dir, port, name, service = 'echo', text = 'snow 雪 ☃', mode = 'frame-stream'] =
+const [dir, port, name, service = 'echo', text = 'snow 雪 ☃', mode = 'frame-stream', rail = 'none'] =
   process.argv.slice(2);
 assert(/^shake256-512:[a-f0-9]{128}$/.test(name));
+assert(['none', 'test-credit'].includes(rail), 'unknown test payment');
 const path = (file) => join(dir, file);
 function save(file, b) {
   const temp = path(id());
@@ -44,10 +45,13 @@ async function run() {
   const done = existsSync(path('result'));
   assert(!done || resume, 'missing signed purchase');
   const saved = resume ? decode(readFileSync(path('pending'))) : null;
-  if (saved) assert.deepEqual([name, service, text], saved.invitation, 'different invitation');
+  if (saved) {
+    assert.deepEqual([name, service, text], saved.invitation, 'different invitation');
+    assert.equal(rail, saved.rail ?? 'none', 'different test payment');
+  }
   const owner = saved ? { identity: saved.identity, privateKey: createPrivateKey(saved.pem) } : first();
   check(owner.identity, 'wwap.identity', owner.identity.keys[0]);
-  const buyer = new Echo(owner, name, service, Buffer.from(text));
+  const buyer = new Echo(owner, name, service, Buffer.from(text), rail);
   let op, request, acceptance;
   if (resume) {
     const prior = binding(saved.binding ?? 'frame-stream').acceptance(bytes(saved.sent));
@@ -82,6 +86,7 @@ async function run() {
         pem,
         invitation: [name, service, text],
         binding: mode,
+        rail,
         sent: request.toString('base64url'),
         checked,
         manifest,

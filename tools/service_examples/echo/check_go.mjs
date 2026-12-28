@@ -9,11 +9,15 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { test } from 'node:test';
 
-test('a Go seller restores the journal before the JavaScript buyer looks up the answer', async () => {
+for (const rail of ['none', 'test-credit']) {
+  test('a Go seller restores the journal before lookup on ' + rail, () => exchange(rail));
+}
+
+async function exchange(rail) {
   const binary = process.env.WWAA_CORE_PEER;
   assert(binary, 'Set WWAA_CORE_PEER to the Go test binary');
   const seller = spawn(binary, ['-test.run=^TestCoreHTTPS$', '-test.timeout=180s'], {
-    env: { ...process.env, WWAA_CORE_ROLE: 'provider', WWAA_CORE_RAIL: 'none' },
+    env: { ...process.env, WWAA_CORE_ROLE: 'provider', WWAA_CORE_RAIL: rail },
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   const closed = once(seller, 'close');
@@ -38,6 +42,7 @@ test('a Go seller restores the journal before the JavaScript buyer looks up the 
           'echo',
           text,
           'https',
+          rail,
         ],
         { encoding: 'utf8', timeout: 75000 }
       );
@@ -49,7 +54,7 @@ test('a Go seller restores the journal before the JavaScript buyer looks up the 
     assert.equal(reply.status, 0, reply.stderr);
     const buyer = JSON.parse(reply.stdout);
     assert.equal(buyer.from, 'lookup');
-    assert.equal(buyer.amount, '0');
+    assert.equal(buyer.amount, rail === 'none' ? '0' : '40');
     assert.equal(buyer.text, text);
 
     seller.stdin.end();
@@ -58,10 +63,17 @@ test('a Go seller restores the journal before the JavaScript buyer looks up the 
     for (const field of ['quote', 'acceptance', 'answer', 'content']) {
       assert.equal(buyer[field], sold[field], field);
     }
-    assert.equal(sold.receipt, '');
+    if (rail === 'none') {
+      assert.equal(buyer.receipt, null);
+      assert.equal(sold.receipt, '');
+    } else {
+      assert(buyer.receipt);
+      assert.equal(buyer.receipt, sold.receipt);
+      assert.equal(buyer.receipt_revision, '1');
+    }
     assert.deepEqual(JSON.parse(call().stdout), { ...buyer, from: 'disk' });
   } finally {
     if (seller.exitCode === null) seller.kill();
     rmSync(dir, { recursive: true, force: true });
   }
-});
+}

@@ -10,7 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
-from wwaa import Agent
+from wwaa import Agent, Money
 from wwaa.net.frame import FrameServer
 from wwaa.net.http_server import HttpServer
 from wwaa.standard.encoding import digest, raw_digest, unb64
@@ -19,11 +19,14 @@ from wwaa.testing import make_certificate
 CALLER = Path(__file__).with_name("caller.mjs")
 MESSAGE = "snow 雪 ☃"
 LOST = 73
+PRICE = "0.40"
+ABOVE_LIMIT = "0.41"
 
 
-def serve(folder, password, first, drop, channel, mode):
+def serve(folder, password, first, drop, channel, mode, amount):
     """Run in a child so a simulated loss can stop the seller before it sends a reply."""
     store = folder / "seller"
+    price = Money(amount, "test:credit") if amount else None
     seller = Agent.create(store, "seller", passphrase=password, quick=True) if first else Agent.open(
         store, passphrase=password)
 
@@ -38,6 +41,8 @@ def serve(folder, password, first, drop, channel, mode):
                 decision = response["operation"]
                 view = {"operation": decision["operation_key"], "acceptance": decision["acceptance_digest"],
                         "answer": digest(response["answer"]), "content": raw_digest(unb64(response["content"]))}
+                view["receipt"] = digest(response["receipt"]) if response["receipt"] else None
+                view["receipt_revision"] = response["receipt"]["revision"] if response["receipt"] else None
                 if operation == "accept":
                     view["quote"] = record["quote_digest"]
                 else:
@@ -55,7 +60,7 @@ def serve(folder, password, first, drop, channel, mode):
             seller.endpoints[endpoint] = [server.locator]
             if first:
                 # After restart, the application no longer offers this service.
-                @seller.service("echo")
+                @seller.service("echo", price=price)
                 def echo(text: str) -> str:
                     with (folder / "executions").open("ab") as log:
                         log.write(text.encode() + b"\n")
@@ -67,12 +72,17 @@ def serve(folder, password, first, drop, channel, mode):
             if not channel.poll(180):
                 raise TimeoutError("Buyer did not finish")
             channel.recv()
-            sale, = seller.desk.sales()
-            channel.send((sale.operation_key, sale.state))
+            sales = list(seller.desk.sales())
+            if not sales:
+                channel.send(None)
+                return
+            sale, = sales
+            channel.send((sale.operation_key, sale.state, sale.charged == price if price else not sale.charged))
 
 
 class EchoTest(unittest.TestCase):
-    def exchange(self, *drops, first="frame-stream", restart="frame-stream"):
+    def exchange(self, *drops, first="frame-stream", restart="frame-stream", amount=None):
+        paid = amount is not None
         ctx = multiprocessing.get_context("spawn")
         with TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -81,14 +91,15 @@ class EchoTest(unittest.TestCase):
             password = secrets.token_urlsafe()
             provider = None
 
-            def call(port, service="echo", text=MESSAGE):
-                return subprocess.run(["node", CALLER, store, str(port), provider, service, text, mode],
+            def call(port, service="echo", text=MESSAGE, credit=paid):
+                rail = "test-credit" if credit else "none"
+                return subprocess.run(["node", CALLER, store, str(port), provider, service, text, mode, rail],
                                       text=True, capture_output=True, timeout=150)
 
             for turn, loss in enumerate((*drops, None)):
                 parent, child = ctx.Pipe()
                 mode = restart if turn else first
-                peer = ctx.Process(target=serve, args=(folder, password, not turn, loss, child, mode))
+                peer = ctx.Process(target=serve, args=(folder, password, not turn, loss, child, mode, amount))
                 with parent, child:
                     peer.start()
                     child.close()
@@ -99,21 +110,39 @@ class EchoTest(unittest.TestCase):
                             provider = issuer
                         self.assertEqual(provider, issuer)
                         reply = call(port)
+                        if amount == ABOVE_LIMIT:
+                            self.assertEqual(reply.returncode, 1)
+                            self.assertFalse(reply.stdout)
+                            self.assertNotIn(MESSAGE, reply.stderr)
+                            self.assertFalse((store / "pending").exists())
+                            self.assertFalse((store / "result").exists())
+                            parent.send("stop")
+                            self.assertTrue(parent.poll(45))
+                            self.assertIsNone(parent.recv())
+                            peer.join(20)
+                            self.assertEqual(peer.exitcode, 0)
+                            self.assertEqual((folder / "requests").read_text().splitlines(), ["manifest", "quote"])
+                            self.assertFalse((folder / "executions").exists())
+                            return
                         if loss:
                             peer.join(10)
                             self.assertEqual(peer.exitcode, LOST)
                             self.assertNotEqual(reply.returncode, 0)
                             self.assertTrue((store / "pending").is_file())
+                            hold = json.loads((store / "pending").read_bytes())["max_total"]
+                            self.assertEqual(hold["amount"], "40" if paid else "0")
                             self.assertFalse((store / "result").exists())
                             continue
                         self.assertEqual(reply.returncode, 0, reply.stderr)
                         report = json.loads(reply.stdout)
                         self.assertEqual(report["from"], "lookup" if turn else "accept")
-                        self.assertEqual(report["amount"], "0")
+                        self.assertEqual(report["amount"], "40" if paid else "0")
+                        self.assertEqual(bool(report["receipt"]), paid)
+                        self.assertEqual(report["receipt_revision"], "2" if paid else None)
                         self.assertEqual(report["text"], MESSAGE)
                         parent.send("stop")
                         self.assertTrue(parent.poll(45))
-                        self.assertEqual(parent.recv(), (report["operation"], "ready"))
+                        self.assertEqual(parent.recv(), (report["operation"], "ready", True))
                         peer.join(20)
                         self.assertEqual(peer.exitcode, 0)
                     finally:
@@ -123,7 +152,7 @@ class EchoTest(unittest.TestCase):
 
             # All sellers are now offline. A local read must still check the original invitation.
             self.assertEqual(json.loads(call(0).stdout), {**report, "from": "disk"})
-            for wrong in (call(0, text="different"), call(0, service="different")):
+            for wrong in (call(0, text="different"), call(0, service="different"), call(0, credit=not paid)):
                 self.assertNotEqual(wrong.returncode, 0)
                 self.assertFalse(wrong.stdout)
             # A stored charge limit or reply that disagrees with the signed records must fail.
@@ -149,6 +178,15 @@ class EchoTest(unittest.TestCase):
 
     def test_delivery(self):
         self.exchange()
+
+    def test_paid_delivery(self):
+        self.exchange(amount=PRICE)
+
+    def test_paid_lookup_after_two_lost_replies(self):
+        self.exchange("accept", "lookup", first="https", amount=PRICE)
+
+    def test_above_limit_stops_before_acceptance(self):
+        self.exchange(first="https", amount=ABOVE_LIMIT)
 
     def test_lost_acceptance_reply(self):
         self.exchange("accept")
