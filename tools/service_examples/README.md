@@ -13,6 +13,10 @@ The same search works for four kinds of service. The names and previews are loca
 
 For a purchase after discovery, try the [four booking and recovery examples](actions/README.md). Use a known seller or add `--mesh` to check two temporary directories. The booking examples use a separately installed draft SDK.
 
+For a caller in another language, try [a free echo in JavaScript](echo/README.md).
+The caller uses only Node.js and public files from the Core draft. The Python
+SDK plays the seller in the live exchange.
+
 ## Run the examples
 
 From the root of this repository, use Python 3.11 or later. The setup downloads the public SDK with Git and installs its canonical JSON dependency with pip. The example itself runs offline. Keep this checkout separate from the SDK used for the T17 payment race.
