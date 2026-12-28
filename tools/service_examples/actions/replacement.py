@@ -22,6 +22,8 @@ class CheckedOffers:
     def __init__(self, seller, history):
         self.seller = seller
         self.history = history
+        self.identity = seller.identity
+        self.endpoints = seller.endpoints
 
     def handle(self, operation, body):
         reply = self.seller.handle(operation, body)
@@ -42,9 +44,9 @@ def accounts(net, bank, buyer):
     return keeper
 
 
-def interrupt(buyer, address, offer, keeper):
+def first_attempt(buyer, address, offer, keeper):
     quote = buyer.quote(address, "reserve-" + offer.service, offer.request)
-    check(quote.record_keeper == keeper.identity and quote.price == credit(offer.units), "Unexpected quote")
+    check(quote.record_keeper == keeper and quote.price == credit(offer.units), "Unexpected quote")
     try:
         buyer.accept(quote, limit=quote.price, wait=0)
     except (NoReply, Unreachable, OutcomeUnknown, StillWorking):
@@ -53,21 +55,26 @@ def interrupt(buyer, address, offer, keeper):
         raise RuntimeError("The interrupted purchase returned an answer")
     purchase = buyer.operation(quote.operation_key)
     check(purchase.spent == credit(0), "Charged before delivery")
-    balance = keeper.accounts.balance(buyer.identity, "test:credit")
-    check(balance.held == quote.price and balance.free == credit(BUDGET) - quote.price, "Incorrect hold")
     return purchase
 
 
-def check_purchase(net, buyer, seller, keeper, inventory, offer, purchase, original):
+def resume_purchase(buyer, address, offer, purchase):
     """The buyer uses its own stored question. No second acceptance, booking or charge."""
-    key, price = purchase.operation_key, credit(offer.units)
-    address = net.locator("seller")
     result = buyer.ask(address, purchase.service_id, offer.request)
     retry = buyer.ask(address, purchase.service_id, offer.request)
-    check(result.continued and retry.continued and result.operation.operation_key == key
+    check(result.continued and retry.continued and result.operation.operation_key == purchase.operation_key
           and result.operation.acceptance_digest == purchase.acceptance_digest, "Another purchase")
-    check(result.content == retry.content and json.loads(result.content) == original, "Another reservation")
+    check(result.content == retry.content, "Another reservation")
+    check(result.paid == credit(offer.units) and buyer.wallet.available == credit(BUDGET) - result.paid,
+          "Incorrect buyer balance")
     check(len(buyer.history()) == 1 and not buyer.open_operations(), "Unfinished purchase")
+    return result
+
+
+def check_purchase(net, buyer, seller, keeper, inventory, offer, purchase, original):
+    key, price = purchase.operation_key, credit(offer.units)
+    result = resume_purchase(buyer, net.locator("seller"), offer, purchase)
+    check(json.loads(result.content) == original, "Different inventory decision")
     calls = [m.operation for m in net.messages if m.sender == "customer" and m.to == "seller"]
     check(calls.count("accept") == calls.count("lookup") == 1, "Expected one acceptance and one lookup")
     sale, = seller.desk.sales()
@@ -107,7 +114,10 @@ def exercise(offer, *, interruptions=False):
                 prepare(seller, lose=True)
                 provider = seller.identity
                 net.attach("seller", CheckedOffers(seller, history.evidence))
-                purchase = interrupt(buyer, address, offer, keeper)
+                purchase = first_attempt(buyer, address, offer, keeper.identity)
+                balance = keeper.accounts.balance(buyer.identity, "test:credit")
+                price = credit(offer.units)
+                check(balance.held == price and balance.free == credit(BUDGET) - price, "Incorrect hold")
                 net.stop("seller")
         check(not Path(old).exists(), "Original seller folder still exists")
         original = book.lookup(inventory, (provider, buyer.identity, purchase.operation_key),
