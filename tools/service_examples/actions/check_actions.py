@@ -1,0 +1,231 @@
+"""Run with the installed draft SDK, offline. All databases are temporary."""
+import json
+import sqlite3
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+from unittest.mock import patch
+
+import book
+from catalog import LAMP, RIDE, ROOM, TASK, evidence, nights
+from example import BUDGET, WORK, credit, exercise, offer_services, reconcile, return_due
+from wwaa import LocalNetwork, OutcomeUnknown, StillWorking
+from wwaa.errors import NoReply, NotDelivered, QuoteExpired, Unreachable
+from wwaa.net.local import Crashed
+
+
+class Business(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "business.db"
+        book.create(self.path)
+
+    def purchase(self, offer, customer="c", operation="key"):
+        return book.decide(self.path, ("p", customer, operation), "reserve-" + offer.service, offer.request)
+
+    def test_two_checkouts_contend_for_one_lamp(self):
+        start = Barrier(2)
+
+        def checkout(customer):
+            start.wait(timeout=10)
+            try:
+                return self.purchase(LAMP, customer)
+            except book.Declined:
+                return None
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            results = list(workers.map(checkout, ["one", "two"]))
+        self.assertEqual(results.count(None), 1)
+        self.assertEqual(book.count_bookings(self.path, "p"), 1)
+        self.assertFalse(book.available(self.path, "p", LAMP))
+
+    def test_duplicate_processing_commits_one_ride(self):
+        start = Barrier(2)
+
+        def reserve(_):
+            start.wait(timeout=10)
+            return self.purchase(RIDE)
+
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            first, second = workers.map(reserve, [1, 2])
+        self.assertEqual(first, second)
+        self.assertEqual(book.count_bookings(self.path, "p"), 1)
+
+    def test_partial_stay_cannot_survive_a_rollback(self):
+        self.assertEqual(len(ROOM.slots), 3)
+        self.assertEqual(ROOM.slots[-1], "spruce/2031-01-14")
+        with self.assertRaises(ValueError):
+            nights("spruce", "2031-01-12", "2031-01-12")
+        with book.connection(self.path) as db:
+            db.execute("""CREATE TRIGGER fail_second BEFORE INSERT ON occupied
+                          WHEN (SELECT count(*) FROM occupied)=1
+                          BEGIN SELECT RAISE(ABORT, 'second night'); END""")
+        with self.assertRaisesRegex(sqlite3.IntegrityError, "second night"):
+            self.purchase(ROOM)
+        self.assertTrue(book.available(self.path, "p", ROOM))
+        self.assertEqual(book.count_bookings(self.path, "p"), 0)
+        self.assertIsNone(book.lookup(self.path, ("p", "c", "key"), "reserve-stay", ROOM.request))
+
+    def test_replay_of_cancel_preserves_a_new_booking(self):
+        original = self.purchase(ROOM)
+        args = (self.path, ("p", "c", "cancel"), "manage-stay",
+                {"booking": original["booking"], "action": "cancel"})
+        cancelled = book.decide(*args)
+        self.assertTrue(book.available(self.path, "p", ROOM))
+        other = self.purchase(ROOM, "other")
+        self.assertNotEqual(other["booking"], original["booking"])
+        self.assertEqual(book.decide(*args), cancelled)
+        self.assertEqual(self.purchase(ROOM), original)
+        self.assertFalse(book.available(self.path, "p", ROOM))
+        self.assertEqual([d["customer"] for d in book.due(self.path, "p")], ["c"])
+
+    def test_commands_match_the_caller_provider_service_and_original_terms(self):
+        ref = self.purchase(RIDE)["booking"]
+        for provider, caller, name in [("other", "c", "ride"), ("p", "other", "ride"), ("p", "c", "stay")]:
+            with self.assertRaises(book.Declined):
+                book.status(self.path, provider, caller, name, ref)
+            with self.assertRaises(book.Declined):
+                book.decide(self.path, (provider, caller, "new"), "manage-" + name,
+                            {"booking": ref, "action": "cancel"})
+        with self.assertRaises(book.Declined):
+            self.purchase(ROOM)
+        with self.assertRaises(book.Declined):
+            book.decide(self.path, ("p", "c", "key"), "reserve-ride", dict(RIDE.request, seats=1))
+        with self.assertRaises(book.Declined):
+            book.decide(self.path, ("p", "c", "operator"), "manage-ride", {"booking": ref, "action": "pickup"})
+        self.assertEqual(book.status(self.path, "p", "c", "ride", ref)["state"], "booked")
+
+    def test_approved_work_cannot_be_bought_or_decided_again(self):
+        ref = self.purchase(TASK)["booking"]
+        book.fulfil(self.path, "p", ref, "submit", WORK)
+
+        def decide(action, proof):
+            return book.decide(self.path, ("p", "c", action), "manage-work",
+                               {"booking": ref, "action": action, "proof": proof})
+
+        with self.assertRaises(book.Declined):
+            decide("approve", evidence(b"earlier draft"))
+        self.assertEqual(decide("approve", evidence(WORK))["state"], "approved")
+        with self.assertRaises(book.Declined):
+            decide("dispute", evidence(WORK))
+        with self.assertRaises(book.Declined):
+            self.purchase(TASK, operation="second")
+
+    def test_missing_store_is_not_empty_stock(self):
+        missing = self.path.parent / "missing.db"
+        with self.assertRaises(sqlite3.OperationalError):
+            book.available(missing, "p", ROOM)
+        self.assertFalse(missing.exists())
+
+
+class SignedActions(unittest.TestCase):
+    def setUp(self):
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "business.db"
+        book.create(self.path)
+        self.net = LocalNetwork()
+        self.addCleanup(self.net.close)
+
+    def test_each_example_finishes_once_and_balances(self):
+        for offer, dispute, states, cost in [
+            (RIDE, False, ["booked", "riding", "completed"], "3.25"),
+            (ROOM, False, ["reserved", "cancelled"], "0.00"),
+            (LAMP, False, ["reserved", "shipped", "returned"], "0.00"),
+            (TASK, False, ["commissioned", "submitted", "approved"], "6.00"),
+            (TASK, True, ["commissioned", "submitted", "disputed", "refund-granted"], "0.00"),
+        ]:
+            with self.subTest(offer=offer.name, dispute=dispute):
+                result = exercise(offer, dispute=dispute)
+                self.assertEqual(result["bookings"], 1)
+                self.assertEqual(result["states"], states)
+                self.assertEqual(result["test_credit"]["net"], cost + " test:credit")
+                self.assertEqual(result["test_credit"]["refund"], "confirmed" if cost == "0.00" else "none")
+
+    def test_return_uses_the_recorded_charge_after_the_offer_disappears(self):
+        seller = self.net.agent("seller")
+        buyer = self.net.agent("customer", limit=credit(BUDGET))
+        offer_services(seller, self.path, ROOM)
+        paid = buyer.ask(seller, "reserve-stay", ROOM.request)
+        booking = json.loads(paid.content)["booking"]
+        buyer.ask(seller, "manage-stay", {"booking": booking, "action": "cancel"})
+        with patch.dict(book.BY_SERVICE, clear=True):
+            return_due(self.path, seller)
+        self.assertFalse(book.due(self.path, seller.identity))
+        buyer.refresh_payment(paid.operation)
+        self.assertEqual(buyer.result(paid.operation).paid, credit(0))
+        self.assertEqual(buyer.wallet.available, credit(BUDGET))
+
+    def test_unconfirmed_action_waits_for_the_worker(self):
+        seller = self.net.agent("seller")
+        buyer = self.net.agent("customer", limit=credit(BUDGET))
+        offer_services(seller, self.path, LAMP)
+        quote = buyer.quote(seller, "reserve-market", LAMP.request)
+        # The application call is still in flight when the provider stops.
+        with patch("example.dispatch", side_effect=Crashed("waiting for worker")):
+            with self.assertRaises((NoReply, Unreachable, StillWorking, OutcomeUnknown)):
+                buyer.accept(quote, wait=0)
+
+        seller = self.net.restart("seller")
+        offer_services(seller, self.path, LAMP)
+        pending, = seller.desk.sales("unknown")
+        self.assertIsNone(reconcile(self.path, seller, pending, LAMP.request))
+        self.assertEqual(seller.desk.sales()[0].state, "unknown")
+        self.assertEqual(book.count_bookings(self.path, seller.identity), 0)
+        self.assertEqual(buyer.operation(quote.operation_key).spent, credit(0))
+
+        # The original worker finishes. A different response cannot settle this order.
+        scope = (seller.identity, buyer.identity, quote.operation_key)
+        book.decide(self.path, scope, "reserve-market", LAMP.request)
+        with self.assertRaises(book.Declined):
+            reconcile(self.path, seller, pending, dict(LAMP.request, quantity=2))
+        self.assertEqual(reconcile(self.path, seller, pending, LAMP.request).state, "ready")
+        self.assertEqual(buyer.ask(seller, "reserve-market", LAMP.request).paid, credit(LAMP.units))
+        self.assertEqual(book.count_bookings(self.path, seller.identity), 1)
+
+    def test_partition_before_sending_resumes_the_same_purchase(self):
+        seller = self.net.agent("seller")
+        buyer = self.net.agent("customer", limit=credit(BUDGET))
+        offer_services(seller, self.path, RIDE)
+        quote = buyer.quote(seller, "reserve-ride", RIDE.request)
+        self.net.partition([buyer], [seller])
+        with self.assertRaises(Unreachable):
+            buyer.accept(quote, wait=0)
+        self.assertEqual(buyer.wallet.available, credit(BUDGET - RIDE.units))
+        self.assertEqual(book.count_bookings(self.path, seller.identity), 0)
+        self.net.heal()
+        answer = buyer.ask(seller, "reserve-ride", RIDE.request)
+        self.assertEqual(answer.operation.operation_key, quote.operation_key)
+        self.assertEqual(answer.paid, credit(RIDE.units))
+        self.assertEqual(book.count_bookings(self.path, seller.identity), 1)
+
+    def test_competing_quote_can_be_refused_without_a_charge(self):
+        seller = self.net.agent("seller")
+        buyer = self.net.agent("customer", limit=credit(BUDGET))
+        other = self.net.agent("other", limit=credit(BUDGET))
+        offer_services(seller, self.path, RIDE)
+        quote = other.quote(seller, "reserve-ride", RIDE.request)
+        buyer.ask(seller, "reserve-ride", RIDE.request)
+        with self.assertRaises(NotDelivered):
+            other.accept(quote)
+        self.assertEqual(other.operation(quote.operation_key).state, "refused")
+        self.assertEqual(other.wallet.available, credit(BUDGET))
+        self.assertEqual(book.count_bookings(self.path, seller.identity), 1)
+
+    def test_quote_expires_at_sixty_seconds(self):
+        seller = self.net.agent("seller")
+        buyer = self.net.agent("customer", limit=credit(BUDGET))
+        offer_services(seller, self.path, RIDE)
+        quote = buyer.quote(seller, "reserve-ride", RIDE.request)
+        self.net.advance(60)
+        with self.assertRaises(QuoteExpired):
+            buyer.accept(quote)
+        self.assertEqual(buyer.wallet.available, credit(BUDGET))
+        self.assertEqual(book.count_bookings(self.path, seller.identity), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,6 +11,8 @@ The same search works for four kinds of service. The names and previews are loca
 | OpenMarket | `market.stock` | Four lamps in stock |
 | OpenWork | `work.availability` | Six hours of illustration work |
 
+For a purchase after discovery, try the [four booking and recovery examples](actions/README.md). Those examples start with a known seller and use a separately installed draft SDK.
+
 ## Run the examples
 
 From the root of this repository, use Python 3.11 or later. The setup downloads the public SDK with Git and installs its canonical JSON dependency with pip. The example itself runs offline. Keep this checkout separate from the SDK used for the T17 payment race.
