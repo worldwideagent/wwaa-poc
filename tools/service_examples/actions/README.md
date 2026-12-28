@@ -30,6 +30,31 @@ python3 -m venv .venv/wwap
 
 Omit the app name for all four ordinary paths. Each result should show one booking, an initial `unknown` outcome, recovery by `lookup` and the net amount above. The pure Python signature implementation can take a few minutes.
 
+## Lose the HTTPS connection after the reservation
+
+Run the reservation step alone with a real HTTPS listener on loopback.
+
+```sh
+.venv/wwap/bin/python -B tools/service_examples/actions/live.py OpenRide
+.venv/wwap/bin/python -B tools/service_examples/actions/live.py
+```
+
+The [driver](live.py) starts the seller in a child process. The inventory
+worker commits the last item and exits. The seller then exits without
+answering the buyer. The buyer closes its own store with zero spent.
+
+On restart the seller finds the one reservation for this buyer and operation.
+It uses that decision to deliver the answer. The buyer reopens its store and
+asks twice. Only one `lookup` should cross the network. The second request
+uses the saved answer. A successful run checks that the seller charged once,
+the buyer has the matching balance and inventory shows one reservation.
+
+All four examples stop before cancellation, returns or fulfillment. Expect
+3.25, 5.00, 2.40 and 6.00 test credits for OpenRide, OpenStay, OpenMarket and
+OpenWork respectively. Each run uses separate temporary stores. The driver
+supplies the current test certificate and checks the same seller identity
+and address after restart. This assumes the stores survived the interruption.
+
 ## Find the seller and then lose its listing
 
 The default run supplies the seller directly. With `--mesh`, each run also
