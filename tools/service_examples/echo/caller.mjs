@@ -1,4 +1,4 @@
-// Test-only caller. A single invitation, a free echo, and a local WWAP byte stream.
+// Test-only caller. A single invitation, a free echo, and a loopback address.
 import assert from 'node:assert/strict';
 import { createPrivateKey } from 'node:crypto';
 import {
@@ -11,24 +11,13 @@ import {
   linkSync,
   unlinkSync,
 } from 'node:fs';
-import { connect } from 'node:tls';
 import { join } from 'node:path';
-import {
-  first,
-  frame,
-  headerFor,
-  unframe,
-  decode,
-  encode,
-  bytes,
-  id,
-  now,
-  check,
-  digest,
-} from './bytes.mjs';
+import { first, decode, encode, bytes, id, now, check, digest } from './bytes.mjs';
+import { binding } from './binding.mjs';
 import { Echo } from './exchange.mjs';
 
-const [dir, port, name, service = 'echo', text = 'snow 雪 ☃'] = process.argv.slice(2);
+const [dir, port, name, service = 'echo', text = 'snow 雪 ☃', mode = 'frame-stream'] =
+  process.argv.slice(2);
 assert(/^shake256-512:[a-f0-9]{128}$/.test(name));
 const path = (file) => join(dir, file);
 function save(file, b) {
@@ -46,36 +35,10 @@ function save(file, b) {
     closeSync(folder);
   }
 }
-async function call(op, request) {
-  const conn = connect({ host: '127.0.0.1', port: Number(port), ca: readFileSync(path('ca.pem')) });
-  conn.setTimeout(90000, () => conn.destroy(new Error('timeout')));
-  try {
-    conn.write(request);
-    let buf = Buffer.alloc(12),
-      offset = 0;
-    for await (const chunk of conn) {
-      let rest = chunk;
-      if (offset < 12) {
-        const n = chunk.copy(buf, offset);
-        offset += n;
-        if (offset < 12) continue;
-        const length = buf.readUInt32BE(8);
-        assert(headerFor(op, true, length).equals(buf), 'response header');
-        buf = Buffer.concat([buf], 12 + length);
-        rest = chunk.subarray(n);
-      }
-      assert(offset + rest.length <= buf.length);
-      offset += rest.copy(buf, offset);
-      if (offset < buf.length) continue;
-      const { body, error } = unframe(buf);
-      assert(!error && body && !Object.hasOwn(body, 'code'), op + ' ' + (error ?? body?.code));
-      return body;
-    }
-    throw Error('reply lost');
-  } finally {
-    conn.destroy();
-  }
-}
+const { pack, send } = binding(mode);
+const call = (op, request) =>
+  send({ host: '127.0.0.1', port: Number(port), ca: readFileSync(path('ca.pem')) }, op, request);
+
 async function run() {
   const resume = existsSync(path('pending'));
   const done = existsSync(path('result'));
@@ -87,9 +50,8 @@ async function run() {
   const buyer = new Echo(owner, name, service, Buffer.from(text));
   let op, request, acceptance;
   if (resume) {
-    const prior = unframe(bytes(saved.sent));
-    assert(prior.operation === headerFor('accept', false, 0)[5] && !prior.response);
-    acceptance = buyer.restore(saved, prior.body);
+    const prior = binding(saved.binding ?? 'frame-stream').acceptance(bytes(saved.sent));
+    acceptance = buyer.restore(saved, prior);
     if (done) {
       const { reply, checked, op } = decode(readFileSync(path('result')));
       assert(['accept', 'lookup'].includes(op));
@@ -97,21 +59,21 @@ async function run() {
     }
     // A prior purchase remains recoverable when the offer has disappeared.
     op = 'lookup';
-    request = frame(op, buyer.lookup(acceptance));
+    request = pack(op, buyer.lookup(acceptance));
   } else {
     console.error('Test only. No off-host backup. Losing this directory loses recovery.');
-    const manifest = await call('manifest', frame('manifest', {}));
+    const manifest = await call('manifest', pack('manifest', {}));
     buyer.manifest(manifest);
     const asking = buyer.ask();
-    const quote = await call('quote', frame('quote', asking));
+    const quote = await call('quote', pack('quote', asking));
     const checked = now();
     // Only accept while both the published offer and the exact quote are current.
     buyer.manifest(manifest, checked);
     const accepting = buyer.accept(asking, quote, checked);
     acceptance = accepting.record;
     op = 'accept';
-    request = frame(op, accepting);
-    // WIR-032. The exact frame exists before the provider can receive any of it.
+    request = pack(op, accepting);
+    // WIR-032. The exact frame or HTTPS body exists before the provider can receive any of it.
     const pem = owner.privateKey.export({ format: 'pem', type: 'pkcs8' });
     save(
       'pending',
@@ -119,6 +81,7 @@ async function run() {
         identity: owner.identity,
         pem,
         invitation: [name, service, text],
+        binding: mode,
         sent: request.toString('base64url'),
         checked,
         manifest,

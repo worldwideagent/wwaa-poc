@@ -12,6 +12,8 @@ from urllib.parse import urlsplit
 
 from wwaa import Agent
 from wwaa.net.frame import FrameServer
+from wwaa.net.http_server import HttpServer
+from wwaa.standard.encoding import digest, raw_digest, unb64
 from wwaa.testing import make_certificate
 
 CALLER = Path(__file__).with_name("caller.mjs")
@@ -19,7 +21,7 @@ MESSAGE = "snow 雪 ☃"
 LOST = 73
 
 
-def serve(folder, password, first, drop, channel):
+def serve(folder, password, first, drop, channel, mode):
     """Run in a child so a simulated loss can stop the seller before it sends a reply."""
     store = folder / "seller"
     seller = Agent.create(store, "seller", passphrase=password, quick=True) if first else Agent.open(
@@ -30,14 +32,27 @@ def serve(folder, password, first, drop, channel):
             with (folder / "requests").open("a") as log:
                 print(operation, file=log)
             response = seller.handle(operation, body)
+            if operation in ("accept", "lookup"):
+                # The test observes the seller's result before any simulated loss.
+                record = body["record"]
+                decision = response["operation"]
+                view = {"operation": decision["operation_key"], "acceptance": decision["acceptance_digest"],
+                        "answer": digest(response["answer"]), "content": raw_digest(unb64(response["content"]))}
+                if operation == "accept":
+                    view["quote"] = record["quote_digest"]
+                else:
+                    view["nonce"] = record["nonce"]
+                with (folder / "decisions").open("a") as log:
+                    print(json.dumps(view), file=log)
             if operation == drop and response["operation"]["state"] == "ready":
                 os._exit(LOST)
             return response
 
     with seller:
         cert = make_certificate("127.0.0.1")
-        with FrameServer(Endpoint(), port=0, tls=cert.server) as server:
-            seller.endpoints["tls"] = [server.locator]
+        listener, endpoint = (HttpServer, "https") if mode == "https" else (FrameServer, "tls")
+        with listener(Endpoint(), port=0, tls=cert.server) as server:
+            seller.endpoints[endpoint] = [server.locator]
             if first:
                 # After restart, the application no longer offers this service.
                 @seller.service("echo")
@@ -57,7 +72,7 @@ def serve(folder, password, first, drop, channel):
 
 
 class EchoTest(unittest.TestCase):
-    def exchange(self, *drops):
+    def exchange(self, *drops, first="frame-stream", restart="frame-stream"):
         ctx = multiprocessing.get_context("spawn")
         with TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -67,12 +82,13 @@ class EchoTest(unittest.TestCase):
             provider = None
 
             def call(port, service="echo", text=MESSAGE):
-                return subprocess.run(["node", CALLER, store, str(port), provider, service, text],
+                return subprocess.run(["node", CALLER, store, str(port), provider, service, text, mode],
                                       text=True, capture_output=True, timeout=150)
 
             for turn, loss in enumerate((*drops, None)):
                 parent, child = ctx.Pipe()
-                peer = ctx.Process(target=serve, args=(folder, password, not turn, loss, child))
+                mode = restart if turn else first
+                peer = ctx.Process(target=serve, args=(folder, password, not turn, loss, child, mode))
                 with parent, child:
                     peer.start()
                     child.close()
@@ -124,6 +140,11 @@ class EchoTest(unittest.TestCase):
                 path.write_bytes(original)
             requests = (folder / "requests").read_text().splitlines()
             self.assertEqual(requests, ["manifest", "quote", "accept"] + ["lookup"] * len(drops))
+            decisions = [json.loads(row) for row in (folder / "decisions").read_text().splitlines()]
+            self.assertEqual(len(decisions), 1 + len(drops))
+            self.assertEqual(len({view.pop("nonce") for view in decisions[1:]}), len(drops))
+            for view in decisions:
+                self.assertEqual(view, {field: report[field] for field in view})
             self.assertEqual((folder / "executions").read_bytes(), MESSAGE.encode() + b"\n")
 
     def test_delivery(self):
@@ -134,6 +155,12 @@ class EchoTest(unittest.TestCase):
 
     def test_lost_acceptance_and_lookup_replies(self):
         self.exchange("accept", "lookup")
+
+    def test_lookup_over_https_after_a_lost_frame(self):
+        self.exchange("accept", restart="https")
+
+    def test_lookup_over_a_stream_after_a_lost_https_reply(self):
+        self.exchange("accept", first="https")
 
 
 if __name__ == "__main__":
