@@ -13,7 +13,7 @@ The same search works for four kinds of service. The names and previews are loca
 
 ## Run the examples
 
-From the root of this repository, use Python 3.11 or later. The first two setup steps download a public SDK checkout and its canonical JSON dependency. The example itself runs offline. Keep this checkout separate from the SDK used for the T17 payment race.
+From the root of this repository, use Python 3.11 or later. The setup downloads the public SDK with Git and installs its canonical JSON dependency with pip. The example itself runs offline. Keep this checkout separate from the SDK used for the T17 payment race.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa.git run/discovery-sdk
@@ -27,7 +27,7 @@ PYTHONPATH="$PWD/run/discovery-sdk" .venv/discovery/bin/python tools/service_exa
 
 ## Implement the same behavior from the profile
 
-Use the experimental [WWAP-SERVICE/0.1 offer and withdrawal rules](https://github.com/worldwideagent/wwaa-spec/blob/7853d9eb0fc54c8d904d60e377c6442301900428/docs/proposals/service-discovery/PROFILE.md#updates-and-withdrawal) and [search rules](https://github.com/worldwideagent/wwaa-spec/blob/7853d9eb0fc54c8d904d60e377c6442301900428/docs/proposals/service-discovery/PROFILE.md#3-automatic-search-and-safe-selection). The output labels below belong to this example.
+Use the experimental [WWAP-SERVICE/0.1 offer and withdrawal rules](https://github.com/worldwideagent/wwaa-spec/blob/7853d9eb0fc54c8d904d60e377c6442301900428/docs/proposals/service-discovery/PROFILE.md#updates-and-withdrawal) and [search rules](https://github.com/worldwideagent/wwaa-spec/blob/7853d9eb0fc54c8d904d60e377c6442301900428/docs/proposals/service-discovery/PROFILE.md#3-automatic-search-and-safe-selection). Each example prints five states. The initial trial provides a local preview. The two waiting states give the reason `new_key`.
 
 1. Read both approved manifests. Accept an observation-only offer at sequence 1. Refuse the withdrawal at sequence 2 because the second key is still unknown. The trial search shows a preview.
 2. When the client accepts that key, mark the search incomplete (AMB-054). Hide the preview and report `wait`. Reading only the mirror still leaves the search incomplete.
