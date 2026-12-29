@@ -10,8 +10,7 @@ from urllib.parse import urlsplit
 
 import book
 from catalog import EXAMPLES, TASK
-from example import (BUDGET, check, check_outcome, credit, decisions, offer_follow_up,
-                     return_due, run_worker)
+from example import BUDGET, check, check_outcome, credit, decisions, offer_follow_up, return_due, run_worker
 from live import Connection, serve, until_exit
 from replacement import CheckedOffers, first_attempt, resume_purchase
 from wwaa import Agent, Context

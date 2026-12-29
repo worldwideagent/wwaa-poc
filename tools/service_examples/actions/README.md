@@ -18,7 +18,7 @@ From the proof-of-concept repository root use Python 3.11 or later with SQLite 3
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa.git run/wwap-sdk
-git -C run/wwap-sdk checkout --detach 774a4073c00dc5e0ca3766ace983fb8325d938e9
+git -C run/wwap-sdk checkout --detach ae54d74d47ae13a7381a5b53254fbf65c50124da
 python3 -m venv .venv/wwap
 .venv/wwap/bin/python -m pip install ./run/wwap-sdk/wwaa
 .venv/wwap/bin/python -I run/wwap-sdk/scripts/check_installed_draft.py
@@ -89,6 +89,25 @@ the seller receives 2.40. These runs stop before fulfillment or refunds.
 They use a local simulated network and separate folders on one machine.
 The test suite also withholds the history and drops a keeper reply.
 Each interruption must leave the seller waiting.
+
+## Lose the keeper’s reply after payment
+
+Run the same interruption for OpenRide, OpenStay, OpenMarket and OpenWork.
+
+```sh
+.venv/wwap/bin/python -B tools/service_examples/actions/check_actions.py -v LostReceipt
+```
+
+The seller reserves the item. The keeper transfers the test credits, but
+the seller misses the reply. After a restart only the buyer can reach the
+keeper. The buyer calls `recover(wait=0)` to show the seller the signed
+receipt. Even if that reply also gets lost, the buyer can look up the
+original booking by its operation key. Use `refresh_payment()` when you
+only want to check payment.
+
+The check compares the result with the inventory decision saved before
+the restart. It also checks the keeper’s balances, the buyer’s budget,
+and that a second recovery leaves just one acceptance and one reservation.
 
 ## Lose the HTTPS connection after the reservation
 
@@ -201,7 +220,7 @@ opens two temporary HTTPS listeners on 127.0.0.1. Nothing joins a public mesh.
 .venv/wwap/bin/python -B tools/service_examples/actions/example.py --mesh OpenWork --dispute
 ```
 
-1. The seller puts its signed listing and evidence into a [Mesh pack](https://github.com/worldwideagent/wwaa-spec/blob/92ad85565131b0fc909a2143241bc92106a73831/standard/mesh.md) (MSH-049). Two directories import the pack. Each reader knows only its own directory.
+1. The seller puts its signed listing and evidence into a [Mesh pack](https://github.com/worldwideagent/wwaa-spec/blob/405f93ac9d500c90037a758e8e2228dc91c7b4dd/standard/mesh.md) (MSH-049). Two directories import the pack. Each reader knows only its own directory.
 2. [The buyer's discovery policy](discovery.py) requires both searches to finish for the same issuer and listing ID. A name the reader could not retrieve might be a newer withdrawal. Even when both readers show the same offer, the buyer waits if either reports an incomplete search. A higher revision wins. A missing, contradictory, withdrawn or ambiguous offer cannot start a purchase. Both directories run on one host in one address group. They cannot guarantee a fresh result.
 3. A local address book maps the issuer to a test address. The buyer checks the signed manifest's issuer and digest and looks for the advertised action before asking for a quote. Only directory traffic travels over HTTPS. Core uses the SDK's local transport throughout.
 4. After the worker commits and the buyer loses the reply, the seller withdraws the listing. One directory still holds the older offer. The newer withdrawal wins. Both then keep the withdrawal, and replaying the original pack cannot revive the offer.
@@ -241,4 +260,4 @@ In each run there are exactly two bookings.
 3. The SDK's local transport simulates a provider outage. Both agents reopen their stores. An interrupted action is still unknown and the buyer has spent zero. The seller reads the worker's decision and delivers that answer. An absent decision leaves the operation pending because a worker could still finish. The buyer looks up the original operation twice. The two replies agree and there is one sale.
 4. [The catalog](catalog.py) determines the next allowed step. The buyer sends signed management and status requests. The seller performs fulfillment locally. For refunds the worker records that a full refund is due. The seller uses the original sale and repeats the cumulative refund after losing the local confirmation. The buyer refreshes the payment, then reads the result with the seller offline.
 
-See the [Core rules for quoting, recovery and payment](https://github.com/worldwideagent/wwaa-spec/blob/92ad85565131b0fc909a2143241bc92106a73831/standard/core.md). No booking fields or inventory rules are added to Core. No example settles real funds, arbitrates a dispute or proves delivery of a physical good.
+See the [Core rules for quoting, recovery and payment](https://github.com/worldwideagent/wwaa-spec/blob/405f93ac9d500c90037a758e8e2228dc91c7b4dd/standard/core.md). No booking fields or inventory rules are added to Core. No example settles real funds, arbitrates a dispute or proves delivery of a physical good.
