@@ -16,7 +16,7 @@ standard's export and scoring commands. This part needs no WWAP SDK.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
-git -C run/echo-spec checkout --detach d38c558b0f11006748b7a8b8abe4170d9e717204
+git -C run/echo-spec checkout --detach 405f93ac9d500c90037a758e8e2228dc91c7b4dd
 export WWAP_STANDARD="$PWD/run/echo-spec/standard"
 set -- core/encoding core/digests core/signatures core/frames core/set-aside
 python3 "$WWAP_STANDARD/conformance.py" export "$@" > run/echo-input.json
@@ -68,7 +68,7 @@ It builds the node project's test peer. There is no Python seller in this run.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-node.git run/echo-node
-git -C run/echo-node checkout --detach 0f3352fe52c4beeb6379cff2ce09adb7826efb25
+git -C run/echo-node checkout --detach 144daf9b65ec878e544b7241012fbea40194f598
 export WWAA_CORE_PEER="$PWD/run/echo-seller.test"
 (cd run/echo-node && go test -c -o "$WWAA_CORE_PEER" ./internal/wwap)
 node --test tools/service_examples/echo/check_go.mjs
@@ -89,7 +89,7 @@ run just the last command.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa.git run/wwap-sdk
-git -C run/wwap-sdk checkout --detach bd4f0545cfe9b3e8ab88cd443e146bdd3033e527
+git -C run/wwap-sdk checkout --detach 79d15755c2a0826b31ddc40442be7998cfb1d020
 python3 -m venv .venv/wwap
 .venv/wwap/bin/python -m pip install ./run/wwap-sdk/wwaa
 .venv/wwap/bin/python -I -B tools/service_examples/echo/check_echo.py -v
@@ -120,19 +120,36 @@ without having the earlier receipt. It cannot verify the full history
 from that digest alone. A separate seller asks for 0.41 test credits.
 The buyer stops after the quote. No acceptance, execution or sale occurs.
 
+Two more runs quote 40 minor units including an optional glossary.
+The echo never uses the glossary. The signed answer lists the reduced
+amounts in quote order under `charge/1` (WIR-041).
+
+| Provider and glossary in the quote | Amounts in the answer | Limit (`amount`) | Actual payment (`charged`) |
+| --- | --- | ---: | ---: |
+| 15 and 25 | 15 and 0 | 40 | 15 |
+| 0 and 40 | 0 and 0 | 40 | 0 |
+
+In the second run the buyer loses the first reply and looks up the
+same purchase after restart. A receipt that just releases a hold
+would also show zero. Only a receipt naming this signed answer
+confirms the zero charge. The receipt can split or reorder payees,
+so the check adds the amounts for each identity and role (WIR-036).
+
 1. [The caller](caller.mjs) checks the signed manifest, chooses the exact
    text format offered and asks for a quote. [The exchange](exchange.mjs)
    requires the provider to be the keeper. [The price check](price.mjs)
    requires a zero price on `none`. On `test-credit` it requires one to
-   forty minor units of `test:credit` at exponent 2, payable in full to
-   the provider. The quote must allow at least a day for recovery.
+   forty minor units of `test:credit` at exponent 2. The provider can
+   also quote one source of its own. The quote must allow at least
+   a day for recovery.
 2. Before sending, it saves the signed evidence, the exact acceptance
    frame or HTTPS body and the amount set aside. The seller records the execution.
 3. On a lost reply, the fixture restarts the seller without the echo
    handler. The buyer uses the original operation key and acceptance
    digest for lookup. It checks the provider's records and returned
    content against the original purchase. A paid answer requires a signed
-   receipt for the full price with nothing returned or still chargeable.
+   receipt naming the answer for the agreed amount after any reduction,
+   with nothing returned or still chargeable.
    A lost reply leaves the full amount set aside, even after a timeout.
 4. With the seller offline the caller checks the saved answer again.
    A different service, message, payment method, stored limit or reply
@@ -164,7 +181,7 @@ This is a single-operation test on a trusted temporary filesystem. It
 stores a disposable private key in an unencrypted file with mode 0600.
 There is no off-host backup. Use only local test sellers and synthetic data.
 The example accepts one initial identity key and direct working keys.
-Test credits have no value. The example excludes real payments, partial
-charges, refunds, later reconciliation, changes of key, revocations,
-profiles and extensions that require processing. It checks a subset of Core and has
-no claim to general conformance.
+Test credits have no value. The live example excludes real payments,
+refunds, later reconciliation, changes of key, revocations and profiles.
+It handles only one critical extension, `charge/1` on an answer.
+It checks a subset of Core and has no claim to general conformance.

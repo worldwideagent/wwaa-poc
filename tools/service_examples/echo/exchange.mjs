@@ -14,7 +14,7 @@ function shape(r, name) {
   assert.equal(r.version, 1);
   for (const k of schema.required) assert(Object.hasOwn(r, k), name + ' missing ' + k);
   for (const k of Object.keys(r)) assert(Object.hasOwn(schema.properties, k), name + ' unknown ' + k);
-  empty(r.critical_extensions ?? []);
+  if (name !== 'answer') empty(r.critical_extensions ?? []); // checkReceipt handles charge/1.
 }
 function period(start, end, at, days = 90) {
   const instant = (s) => assert.equal(new Date(s).toISOString().replace('.000Z', 'Z'), s);
@@ -216,9 +216,8 @@ export class Echo {
       this.verify(receipt, 'receipt', 'record-payment', at);
       assert.equal(receipt.provider, this.provider);
       assert.equal(receipt.caller, this.caller);
-      if (receipt.answer_digest !== null) assert.equal(receipt.answer_digest, o.answer_digest);
     }
-    checkReceipt(this.quote, receipt);
+    checkReceipt(this.quote, receipt, r);
     for (const x of receipt ? [o, r, receipt] : [o, r]) {
       assert.equal(x.operation_key, a.operation_key);
       assert.equal(x.acceptance_digest, digest(a));
@@ -234,6 +233,7 @@ export class Echo {
       answer: o.answer_digest,
       content: r.content.digest,
       amount: a.max_total.amount,
+      charged: receipt?.charged.amount ?? '0',
       receipt: o.receipt_digest,
       receipt_revision: receipt?.revision ?? null,
       text: content.toString('utf8'),
