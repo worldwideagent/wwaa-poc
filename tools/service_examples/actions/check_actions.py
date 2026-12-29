@@ -322,6 +322,16 @@ class LostBuyer(unittest.TestCase):
                 self.assertEqual(result["balances"], {"east": str(credit(175)), "west": str(credit(160))})
                 self.assertEqual(result["available"], str(credit(335)))
 
+    def test_a_replacement_learns_of_an_offline_refund_only_from_a_new_receipt(self):
+        for first, cancelled, east, west in (("east", ROOM, 675, 160), ("west", LAMP, 175, 400)):
+            with self.subTest(first=first):
+                result = reconnect(first, cancel=True)
+                self.assertEqual(result["before_refresh"], str(credit(335)))
+                self.assertEqual(result["orders"], {o.name: str(credit(0 if o == cancelled else o.units))
+                                                    for o in (RIDE, ROOM, LAMP, TASK)})
+                self.assertEqual(result["balances"], {"east": str(credit(east)), "west": str(credit(west))})
+                self.assertEqual(result["available"], str(credit(east + west)))
+
 
 class SharedBudget(unittest.TestCase):
     def test_one_limit_across_four_providers(self):
