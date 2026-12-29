@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { position } from './balance.mjs';
 import { comparePage } from './lists.mjs';
+import { balances } from './returns.mjs';
 import { bytes, encode, readObject, hash, raw, payload, keyId, unframe, good } from './bytes.mjs';
 const inputs = JSON.parse(fs.readFileSync(0));
 function otherName(c) {
@@ -8,6 +9,7 @@ function otherName(c) {
   return c.algorithms?.includes(other) ? (row) => hash(payload(row), other) : undefined;
 }
 const read = {
+  'core/balances': (c) => balances(c.free, c.steps),
   'core/lists': (c) => {
     const { records } = inputs['core/lists'];
     const changes = c.revocations.map((name) => records[name]);
@@ -42,7 +44,7 @@ for (const [key, { cases }] of Object.entries(inputs)) {
   results[key] = Object.create(null);
   for (const c of cases) {
     // A missing algorithm or an execution error cannot establish that a signature is invalid.
-    if (key === 'core/signatures' || key === 'core/digests' || key === 'core/set-aside' || key === 'core/lists')
+    if (key !== 'core/frames' && key !== 'core/encoding')
       results[key][c.id] = read[key](c);
     else {
       try {
