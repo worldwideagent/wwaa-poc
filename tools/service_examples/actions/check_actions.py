@@ -15,6 +15,7 @@ from catalog import LAMP, RIDE, ROOM, TASK, evidence, nights
 from example import BUDGET, WORK, credit, exercise, offer_services, reconcile, return_due
 from relocate import confirm_buyer, read_decision
 from replacement import exercise as replace_seller
+from shared import exercise as shared_budget
 from wwaa import LocalNetwork, OutcomeUnknown, StillWorking
 from wwaa.errors import NoReply, NotDelivered, QuoteExpired, Unreachable
 from wwaa.net.local import Crashed
@@ -186,6 +187,23 @@ class DirectoryPolicy(unittest.TestCase):
             with self.assertRaises(discovery.Unavailable):
                 discovery.bind(None, selected, {})
         self.assertEqual(self.choose(gone, newer)["revision"], "11")
+
+
+class SharedBudget(unittest.TestCase):
+    def test_one_limit_across_four_providers(self):
+        for dispute in (False, True):
+            with self.subTest(dispute=dispute):
+                result = shared_budget(dispute=dispute)
+                self.assertEqual(result["limit"], "11.65 test:credit")
+                self.assertEqual(result["available"], {
+                    "after_restart": "1.00 test:credit", "after_lookups": "1.00 test:credit",
+                    "before_refresh": "1.00 test:credit", "stay_refunded": "6.00 test:credit",
+                    "job_booked": "0.00 test:credit", "finished": "8.40 test:credit" if dispute else "2.40 test:credit",
+                })
+                self.assertEqual(result["bookings"], {
+                    "OpenRide": "completed", "OpenStay": "cancelled", "OpenMarket": "returned",
+                    "OpenWork": "refund-granted" if dispute else "approved",
+                })
 
 
 class SignedActions(unittest.TestCase):
