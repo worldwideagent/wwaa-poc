@@ -1,6 +1,8 @@
 """Synthetic commitments over signed WWAP Core operations. Only test credits exist."""
 import argparse
 import json
+import os
+import secrets
 import subprocess
 import sys
 from contextlib import nullcontext
@@ -21,6 +23,25 @@ WORK = b"Sample illustration for the cover"
 
 def credit(units):
     return Money.units(units, "test:credit", exponent=2)
+
+
+def save_order(path, buyer, provider, offer):
+    """One explicit customer decision. Write it before asking for a quote."""
+    order = {"buyer": buyer.identity, "provider": provider, "service": "reserve-" + offer.service,
+             "request": offer.request, "maximum": offer.units, "tag": secrets.token_hex(16)}
+    with open(path, "x", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)) as file:
+        json.dump(order, file, allow_nan=False)
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def place_order(path, buyer):
+    """Use only the customer's saved choice, even after a restart or a listing change."""
+    order = json.loads(path.read_bytes())
+    if order["buyer"] != buyer.identity or not order["tag"]:
+        raise ValueError("Choose a saved order for this buyer")
+    return buyer.ask(order["provider"], order["service"], order["request"],
+                     tag=order["tag"], limit=credit(order["maximum"]))
 
 
 def check(condition, message):

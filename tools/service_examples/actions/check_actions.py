@@ -14,7 +14,8 @@ from unittest.mock import patch
 import book
 import discovery
 from catalog import LAMP, RIDE, ROOM, TASK, evidence, nights
-from example import BUDGET, WORK, credit, decisions, exercise, offer_services, reconcile, return_due
+from example import (BUDGET, WORK, credit, decisions, exercise, offer_services, place_order,
+                     reconcile, return_due, save_order)
 from reconnect import exercise as reconnect
 from reconnect import reserve_once
 from relocate import confirm_buyer, read_decision
@@ -22,7 +23,7 @@ from replacement import accounts
 from replacement import exercise as replace_seller
 from shared import exercise as shared_budget
 from shared import request
-from wwaa import Agent, FileOwnerLog, LocalNetwork, OutcomeUnknown, StillOpen, StillWorking
+from wwaa import Agent, ApprovalNeeded, FileOwnerLog, LocalNetwork, OutcomeUnknown, StillOpen, StillWorking
 from wwaa.errors import NoReply, NotDelivered, QuoteExpired, RecoverFirst, Unreachable
 from wwaa.mesh import MeshNode
 from wwaa.net.local import Crashed
@@ -352,6 +353,26 @@ class SharedBudget(unittest.TestCase):
 
 
 class Reopening(unittest.TestCase):
+    def test_missing_or_different_approval_cannot_start_a_purchase(self):
+        with TemporaryDirectory() as folder, LocalNetwork() as net:
+            path, order = Path(folder) / "business.db", Path(folder) / "order.json"
+            book.create(path)
+            seller = net.agent("seller", purposes=("offer", "serve", "record-payment"))
+            offer_services(seller, path, RIDE)
+            buyer = net.agent("customer", limit=credit(BUDGET))
+            self.assertEqual(buyer.add_provider(net.locator(seller)), seller.identity)
+            with self.assertRaises(FileNotFoundError):
+                place_order(order, buyer)
+            save_order(order, buyer, seller.identity, replace(RIDE, units=RIDE.units - 1))
+            with self.assertRaises(FileExistsError):
+                save_order(order, buyer, seller.identity, RIDE)
+            with self.assertRaises(ValueError):
+                place_order(order, net.agent("other", limit=credit(BUDGET)))
+            with self.assertRaises(ApprovalNeeded):
+                place_order(order, net.restart("customer"))
+            self.assertEqual(net.count("accept"), 0)
+            self.assertEqual(book.count_bookings(path, seller.identity), 0)
+
     def test_offline_readers_remember_a_withdrawal_without_losing_the_booking(self):
         for offer in (RIDE, ROOM, LAMP, TASK):
             with self.subTest(app=offer.name), TemporaryDirectory() as folder, LocalNetwork() as net:
@@ -403,7 +424,9 @@ class Reopening(unittest.TestCase):
         service = "reserve-" + offer.service
         first = net.agent("first", limit=credit(BUDGET))
         provider = directories.discover(seller, first, offer, service)
-        paid = first.ask(provider, service, offer.request)
+        first_order = path.with_name("original-order.json")
+        save_order(first_order, first, provider, offer)
+        paid = place_order(first_order, first)
         original = json.loads(paid.content)
         self.assertFalse(book.available(path, provider, offer))
         directories.withdraw(seller)
@@ -430,15 +453,21 @@ class Reopening(unittest.TestCase):
         self.assertGreater(int(reopened["revision"]), int(withdrawn["revision"]))
         self.assertEqual(discovery.bind(second, reopened, routes), provider)
         if returning:
-            # A separate customer decision gets a stable tag. Reuse it after losing the reply.
+            # Record a separate purchase. The restarted app has only the file and its buyer.
+            order = path.with_name("next-order.json")
+            save_order(order, first, provider, offer)
             accepts, lookups = net.count("accept"), net.count("lookup")
             net.crash_sender("first", operation="accept", when="after")
             with self.assertRaises(Crashed):
-                first.ask(provider, service, offer.request, tag="booking-2")
+                place_order(order, first)
             self.assertEqual(book.count_bookings(path, provider), 2)
             first = second = net.restart("first")
-            current = first.ask(provider, service, offer.request, tag="booking-2")
+            current = place_order(order, first)
             self.assertTrue(current.continued)
+            replay = place_order(order, first)
+            self.assertTrue(replay.continued)
+            self.assertEqual((replay.operation, replay.content, replay.paid),
+                             (current.operation, current.content, current.paid))
             self.assertEqual(net.count("accept"), accepts + 1)
             self.assertEqual(net.count("lookup"), lookups + 1)
         else:
@@ -448,7 +477,7 @@ class Reopening(unittest.TestCase):
         new_booking = json.loads(current.content)["booking"]
         self.assertNotEqual(new_booking, original["booking"])
 
-        again = first.ask(provider, service, offer.request)
+        again = place_order(first_order, first)
         self.assertTrue(again.continued)
         self.assertEqual(again.operation.operation_key, paid.operation.operation_key)
         self.assertEqual(again.content, paid.content)
