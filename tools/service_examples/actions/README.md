@@ -18,7 +18,7 @@ From the proof-of-concept repository root use Python 3.11 or later with SQLite 3
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa.git run/wwap-sdk
-git -C run/wwap-sdk checkout --detach 325225449be96d1e8d3064d150016fe9eaac2210
+git -C run/wwap-sdk checkout --detach 8939f37bedd65c8e1a0fb6243a1d1b043412554c
 python3 -m venv .venv/wwap
 .venv/wwap/bin/python -m pip install ./run/wwap-sdk/wwaa
 .venv/wwap/bin/python -I run/wwap-sdk/scripts/check_installed_draft.py
@@ -288,7 +288,7 @@ opens two temporary HTTPS listeners on 127.0.0.1. Nothing joins a public mesh.
 
 ## Reopen a slot without repeating an old order
 
-Run the twelve cases in the reopening tests with the same environment.
+Run the reopening tests with the same environment.
 
 ```sh
 .venv/wwap/bin/python -B tools/service_examples/actions/check_actions.py -v Reopening
@@ -307,11 +307,32 @@ still shows the withdrawal.
 
 Each app tries two buyers in separate runs. A different customer can now
 reserve the slot. A returning customer can also deliberately book again.
-The app assigns that second decision a stable tag and uses the same tag
-after a restart. In a real app, save it before sending the request.
-When the reply is lost, expect one acceptance and one lookup. Replaying
-the first request still returns the first booking and its net charge.
-In each run there are exactly two bookings.
+How can the app distinguish a second decision from a retry of the first?
+
+The buyer saves each decision in a separate file before asking for a quote.
+The file holds the buyer, verified provider, service, request, maximum
+price in hundredths of a test credit and a fresh SDK tag. Keep these files
+in the buyer's private storage. Only the buyer reads them.
+
+```python
+# Once, after the customer chooses another booking.
+save_order(path, buyer, provider, offer)
+result = place_order(path, buyer)
+
+# After a lost reply, reopen the same buyer store and reuse the file.
+result = place_order(path, buyer)
+```
+
+[`save_order`](example.py) refuses to replace a decision. A missing file
+or the wrong buyer stops the retry. If the first quote exceeds the saved
+price, the SDK asks for approval even when the buyer has a larger budget.
+The file alone cannot recover a lost wallet. See [recovery on another
+computer](#recover-four-purchases-on-a-new-computer) for that case.
+
+In each returning customer test, the second reply disappears. Expect
+one acceptance and one lookup for that order. Opening the first file
+again returns its original booking and net charge, including any refund.
+The seller has exactly two bookings.
 
 ## Where each decision lives
 
