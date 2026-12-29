@@ -13,7 +13,7 @@ from unittest.mock import patch
 import book
 import discovery
 from catalog import LAMP, RIDE, ROOM, TASK, evidence, nights
-from example import BUDGET, WORK, credit, exercise, offer_services, reconcile, return_due
+from example import BUDGET, WORK, credit, decisions, exercise, offer_services, reconcile, return_due
 from relocate import confirm_buyer, read_decision
 from replacement import exercise as replace_seller
 from shared import exercise as shared_budget
@@ -214,6 +214,83 @@ class SharedBudget(unittest.TestCase):
                     "OpenRide": "completed", "OpenStay": "cancelled", "OpenMarket": "returned",
                     "OpenWork": "refund-granted" if dispute else "approved",
                 })
+
+
+class Reopening(unittest.TestCase):
+    def test_reopening_preserves_the_original_booking(self):
+        for offer in (RIDE, ROOM, LAMP, TASK):
+            for returning in (False, True):
+                with self.subTest(app=offer.name, returning=returning), TemporaryDirectory() as folder:
+                    path = Path(folder) / "business.db"
+                    book.create(path)
+                    with LocalNetwork() as net, discovery.directories(net) as directories:
+                        self.reopen(net, path, offer, directories, returning)
+
+    def reopen(self, net, path, offer, directories, returning):
+        seller = net.agent("seller", purposes=("mesh", "offer", "serve", "record-payment"))
+        offer_services(seller, path, offer)
+        service = "reserve-" + offer.service
+        first = net.agent("first", limit=credit(BUDGET))
+        provider = directories.discover(seller, first, offer, service)
+        paid = first.ask(provider, service, offer.request)
+        original = json.loads(paid.content)
+        self.assertFalse(book.available(path, provider, offer))
+        directories.withdraw(seller)
+        withdrawn = directories._current()
+        self.assertTrue(withdrawn["withdrawn"])
+
+        # A finished ride, cancelled stay, returned lamp and refunded dispute all free capacity.
+        states, refund = decisions(path, provider, offer, original,
+                                   lambda *args: first.ask(provider, *args), dispute=offer == TASK)
+        if refund:
+            return_due(path, seller)
+            first.refresh_payment(paid.operation)
+        self.assertTrue(book.available(path, provider, offer))
+        first = net.restart("first")
+        second = first if returning else net.agent("second", limit=credit(BUDGET))
+        routes = {provider: net.locator(seller)}
+        with self.assertRaises(discovery.Unavailable):
+            discovery.bind(second, directories._current(), routes)
+
+        # Only one directory has the new offer. The other still reports the withdrawal.
+        pack = directories.announce(seller, offer, service)
+        discovery.ingest(directories.pairs[0][0], pack, provider)
+        reopened = directories._current()
+        self.assertGreater(int(reopened["revision"]), int(withdrawn["revision"]))
+        self.assertEqual(discovery.bind(second, reopened, routes), provider)
+        if returning:
+            # A separate customer decision gets a stable tag. Reuse it after losing the reply.
+            accepts, lookups = net.count("accept"), net.count("lookup")
+            net.crash_sender("first", operation="accept", when="after")
+            with self.assertRaises(Crashed):
+                first.ask(provider, service, offer.request, tag="booking-2")
+            self.assertEqual(book.count_bookings(path, provider), 2)
+            first = second = net.restart("first")
+            current = first.ask(provider, service, offer.request, tag="booking-2")
+            self.assertTrue(current.continued)
+            self.assertEqual(net.count("accept"), accepts + 1)
+            self.assertEqual(net.count("lookup"), lookups + 1)
+        else:
+            current = second.ask(provider, service, offer.request)
+        self.assertNotEqual(paid.operation.operation_key, current.operation.operation_key)
+        self.assertEqual(current.paid, credit(offer.units))
+        new_booking = json.loads(current.content)["booking"]
+        self.assertNotEqual(new_booking, original["booking"])
+
+        again = first.ask(provider, service, offer.request)
+        self.assertTrue(again.continued)
+        self.assertEqual(again.operation.operation_key, paid.operation.operation_key)
+        self.assertEqual(again.content, paid.content)
+        self.assertEqual(again.paid, credit(0 if refund else offer.units))
+        self.assertEqual(book.status(path, provider, first.identity, offer.service,
+                                     original["booking"])["state"], states[-1])
+        self.assertEqual(book.status(path, provider, second.identity, offer.service,
+                                     new_booking)["state"], offer.initial)
+        self.assertFalse(book.available(path, provider, offer))
+        self.assertEqual(book.count_bookings(path, provider), 2)
+        self.assertCountEqual([(s.caller, s.operation_key) for s in seller.desk.sales() if s.service_id == service],
+                              [(first.identity, paid.operation.operation_key),
+                               (second.identity, current.operation.operation_key)])
 
 
 class SignedActions(unittest.TestCase):

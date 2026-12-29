@@ -207,6 +207,27 @@ opens two temporary HTTPS listeners on 127.0.0.1. Nothing joins a public mesh.
 4. After the worker commits and the buyer loses the reply, the seller withdraws the listing. One directory still holds the older offer. The newer withdrawal wins. Both then keep the withdrawal, and replaying the original pack cannot revive the offer.
 5. With the offer gone, the buyer still has a signed operation. It recovers by lookup without ordering again. Expect `directories` equal to 2 and `withdrawn_before_lookup` equal to true, with the same booking and net cost as before.
 
+## Reopen a slot without repeating an old order
+
+Run the eight cases in the reopening test with the same environment.
+
+```sh
+.venv/wwap/bin/python -B tools/service_examples/actions/check_actions.py -v Reopening
+```
+
+A completed ride, cancelled stay, returned lamp or refunded work dispute
+releases capacity. The old listing remains withdrawn until the seller
+publishes a higher revision. One directory receives it while the other
+still shows the withdrawal.
+
+Each app tries two buyers in separate runs. A different customer can now
+reserve the slot. A returning customer can also deliberately book again.
+The app assigns that second decision a stable tag and uses the same tag
+after a restart. In a real app, save it before sending the request.
+When the reply is lost, expect one acceptance and one lookup. Replaying
+the first request still returns the first booking and its net charge.
+In each run there are exactly two bookings.
+
 ## Where each decision lives
 
 1. [The seller](example.py) quotes one service for 60 seconds. The quote is subject to availability. Two customers can hold quotes on a single lamp. The winner is the one whose reservation commits first.

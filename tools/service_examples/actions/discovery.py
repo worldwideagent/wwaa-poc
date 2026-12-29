@@ -57,14 +57,17 @@ class Directories:
         results = [reader.find(self.topic) for _, reader in self.pairs]
         return select(results, self.topic, self.service)
 
-    def discover(self, seller, buyer, offer, service):
+    def announce(self, seller, offer, service):
         self.topic, self.service = "/demo/" + offer.service, service
         # A pack carries the listing and its evidence (MSH-049). There is no
         # direct mesh connection to the seller for the buyer to fall back on.
         with MeshNode(seller, mesh=self.mesh) as owner:
             live = owner.offer(service, topics=[self.topic], title=offer.name, kind="action",
                                manifest=digest(seller.desk.manifest()))
-            self.original = owner.write_pack([live])
+            return owner.write_pack([live])
+
+    def discover(self, seller, buyer, offer, service):
+        self.original = self.announce(seller, offer, service)
         for holder, _ in self.pairs:
             ingest(holder, self.original, seller.identity)
         selected = self._current()
