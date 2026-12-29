@@ -4,6 +4,7 @@ import { standard } from './standard.mjs';
 import { check, digest, id, now, raw, bytes, signRecord } from './bytes.mjs';
 import { checkPrice, checkReceipt } from './price.mjs';
 import { comparePage } from './lists.mjs';
+import { instant, periodError, quoteFor } from './offer.mjs';
 const definitions = standard('schemas/core.schema.json').$defs;
 const echo = {
   types: ['text/plain; charset=utf-8', 'text/plain'],
@@ -22,14 +23,6 @@ function shape(r, name, critical = []) {
   for (const k of schema.required) assert(Object.hasOwn(r, k), name + ' missing ' + k);
   for (const k of Object.keys(r)) assert(Object.hasOwn(schema.properties, k), name + ' unknown ' + k);
   if (name !== 'answer') assert.deepEqual(r.critical_extensions ?? [], critical); // checkReceipt handles charge/1.
-}
-const instant = (s) => assert.equal(new Date(s).toISOString().replace('.000Z', 'Z'), s);
-function period(start, end, at, days = 90) {
-  instant(start);
-  instant(end);
-  instant(at);
-  assert(Date.parse(end) - Date.parse(start) <= days * 86400000);
-  assert(start <= at && at < end, 'outside period');
 }
 const info = (b, media_type) => ({ size: String(b.length), media_type, digest: raw(b) });
 export const who = (r) => digest(r);
@@ -68,7 +61,7 @@ export class Buyer {
       assert.equal(grant.identity_sequence, '0');
       check(grant, type('delegation'), this.root);
       const days = grant.purposes.includes('recover') ? 30 : 400;
-      period(grant.not_before, grant.expires_at, grant.not_before, days);
+      assert.equal(periodError(grant, grant.not_before, days), null);
       this.grants.set(digest(grant), grant);
     }
   }
@@ -80,7 +73,7 @@ export class Buyer {
     if (kid !== key.key_id) {
       const grant = [...this.grants.values()].find(
         (g) =>
-          g.key.key_id === kid && g.purposes.includes(purpose) && g.not_before <= at && at < g.expires_at
+          g.key.key_id === kid && g.purposes.includes(purpose) && periodError(g, at) === null
       );
       assert(grant, 'no grant for ' + purpose);
       key = grant.key;
@@ -91,7 +84,7 @@ export class Buyer {
     shape(m, 'manifest');
     this.learn(m);
     this.verify(m, 'manifest', 'offer', at);
-    period(m.issued_at, m.expires_at, at);
+    assert.equal(periodError(m, at, 90), null);
     assert(m.suites.includes(this.owner.identity.keys[0].suite));
     this.assets = new Map(m.assets.map((a) => [a.asset_id, a.exponent]));
     assert.equal(this.assets.size, m.assets.length);
@@ -135,7 +128,8 @@ export class Buyer {
   }
   terms(request, reply, at) {
     const req = request.record;
-    period(req.issued_at, req.expires_at, at);
+    // The provider checked the request when it arrived. A quote has its own expiry (WIR-050).
+    assert.equal(periodError(req, req.issued_at), null);
     check(req, type('request'), this.owner.identity.keys[0]);
     assert.equal(req.caller, this.caller);
     assert.equal(req.audience, this.provider);
@@ -149,17 +143,12 @@ export class Buyer {
     this.learn(reply.evidence);
     const q = reply.record;
     this.verify(q, 'quote', 'offer', at, this.policy.quoteExtensions);
-    period(q.issued_at, q.expires_at, at);
-    assert.equal(q.caller, this.caller);
-    assert.equal(q.request_digest, digest(request.record));
-    assert.equal(q.service_id, this.service);
+    assert.equal(quoteFor(req, q, at), null);
     checkPrice(q, this.provider, this.assets, this.rail, this.policy.maximum);
     this.policy.checkQuote?.(q);
-    empty(q.selected_profiles);
     empty(q.terms.documents);
     empty(reply.with);
     empty(reply.objects);
-    assert(q.terms.rights.includes('read'));
     this.quote = q;
     return q;
   }
@@ -203,7 +192,7 @@ export class Buyer {
     this.learn(reply.evidence);
     const page = reply.record;
     this.verify(page, 'open-operations-list', 'serve', at);
-    instant(page.recorded_at);
+    assert(Number.isFinite(instant(page.recorded_at)));
     empty(reply.with);
     empty(page.other);
     empty(page.revocations);

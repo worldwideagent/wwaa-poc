@@ -3,6 +3,7 @@ import { position } from './balance.mjs';
 import { comparePage } from './lists.mjs';
 import { balances } from './returns.mjs';
 import { reply } from './replies.mjs';
+import { requestError, quoteError, convert } from './offer.mjs';
 import { bytes, encode, readObject, hash, raw, payload, keyId, unframe, good } from './bytes.mjs';
 const inputs = JSON.parse(fs.readFileSync(0));
 // The live caller and earlier groups need no message schema or error registry.
@@ -11,7 +12,19 @@ function otherName(c) {
   const other = 'test-shake256-512';
   return c.algorithms?.includes(other) ? (row) => hash(payload(row), other) : undefined;
 }
+const checked = (error) => error ? { error } : { accepted: true };
 const read = {
+  'core/requests': (c) => {
+    const { records } = inputs['core/requests'];
+    return checked(requestError(
+      records[c.manifest], records[c.request], Buffer.from(c.input, 'hex'), c.at, c.free
+    ));
+  },
+  'core/quotes': (c) => {
+    const { records } = inputs['core/quotes'];
+    return checked(quoteError(records[c.request], records[c.quote], c.assets, c.at));
+  },
+  'core/conversions': (c) => convert(c.amount, c.exponent, c.target_exponent),
   'core/bodies': bodyReader,
   'core/replies': (c) => {
     const { records } = inputs['core/replies'];

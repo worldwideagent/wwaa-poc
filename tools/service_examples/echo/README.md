@@ -21,24 +21,47 @@ standard's export and scoring commands. This part needs no WWAP SDK.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
-git -C run/echo-spec checkout --detach a2dfb0db8e3408535933a0364c7d85a47122abf9
+git -C run/echo-spec checkout --detach 50cf543055c27f22237dd4097bb6055cbdfb2718
 export WWAP_STANDARD="$PWD/run/echo-spec/standard"
-set -- core/encoding core/digests core/signatures core/frames core/bodies core/replies core/set-aside core/lists core/balances
+set -- core/encoding core/digests core/signatures core/frames core/bodies \
+  core/requests core/quotes core/replies core/set-aside core/lists core/balances core/conversions
 python3 "$WWAP_STANDARD/conformance.py" export "$@" > run/echo-input.json
 node tools/service_examples/echo/score.mjs < run/echo-input.json > run/echo-output.json
 python3 "$WWAP_STANDARD/conformance.py" score "$@" < run/echo-output.json
 node --test tools/service_examples/echo/check_price.mjs tools/service_examples/echo/check_balance.mjs \
   tools/service_examples/echo/check_lists.mjs tools/service_examples/echo/check_returns.mjs \
-  tools/service_examples/echo/check_bodies.mjs
+  tools/service_examples/echo/check_bodies.mjs tools/service_examples/echo/check_offer.mjs
 ```
 
-Expect 307 passes across the nine groups. [The reader](score.mjs)
+Expect 368 passes across the twelve groups. [The reader](score.mjs)
 uses [the byte operations](bytes.mjs) used for the live call. The live
 buyer reads the frame operation registry and Core record schema. The
 offline body checks also read the body schema and error registry.
+The offer checks read the service kinds, uses, rails, refund rules and payee roles.
 An unavailable signature algorithm stops the
 run. A failed signature check returns a boolean. The separate price tests
 cover the spending limit, payees, receipt links and remaining holds.
+
+## Decide whether a quote fits a request
+
+The [offer exercise](offer.mjs) starts after record and signature checks.
+The provider compares the input bytes, media type, rights and required
+profiles with what it offers. An empty payment list leaves the choice
+open. If a priced service shares only the free rail with a caller who
+listed ways to pay, the provider replies with `NOT_AVAILABLE`.
+
+The caller checks the original request digest, parties, service, rights
+and profile selection. Both the live buyer and this exercise check the
+quote's own deadline. A request that expired at 11:00 can have a quote
+that runs until 11:05. The buyer can accept it at 11:04:59. At 11:05
+the quote has expired. The five-minute clock allowance applies only to
+the start.
+
+The offline exercise checks the price unit, payment method, record
+keeper, payee totals and paid retention period. The live buyer accepts
+only its configured provider, rail and spending limit. The separate
+bridge exercise changes units with exact integers. A WWAP buyer
+refuses an unexpected exponent.
 
 ## Check the message before the records
 
