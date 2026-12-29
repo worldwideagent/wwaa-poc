@@ -49,7 +49,7 @@ function fits(a, b) {
       BigInt(b.charged.amount) + BigInt(b.still_chargeable.amount);
 }
 
-function latestReceipts(receipts, errors) {
+function latestReceipts(receipts, errors, resolve) {
   const ordered = [...receipts.values()].sort((a, b) => Number(a.revision - b.revision));
   const latest = new Map();
   let revision, before;
@@ -60,13 +60,14 @@ function latestReceipts(receipts, errors) {
       before = new Map(latest);
     }
     // A refused correction can still prove that the next one broke a rule.
-    const named = receipts.get(row.previous);
+    const previous = resolve(row.previous);
+    const named = receipts.get(previous);
     if (named && (named.revision + 1n !== revision || !fits(named.row, row))) {
       errors[index] = mismatch;
       continue;
     }
-    if (before.has(row.previous)) {
-      latest.delete(row.previous);
+    if (before.has(previous)) {
+      latest.delete(previous);
     } else if (before.size && ![...before.values()].some((r) => r.revision + 1n === revision)) {
       const possible = [...before.values()].filter((r) => fits(r.row, row));
       if (!possible.length) {
@@ -81,12 +82,19 @@ function latestReceipts(receipts, errors) {
   return [...latest.values()].map((item) => item.row);
 }
 
-export function position(quote, acceptance, evidence) {
+export function position(quote, acceptance, evidence, otherName) {
+  // A vector may give the reader a second way of naming each paper (WIR-013).
+  // Resolve references only. The original record and its digest never change.
+  const names = new Map();
+  if (otherName) {
+    for (const row of [quote, acceptance, ...evidence]) names.set(otherName(row), digest(row));
+  }
+  const resolve = (name) => names.get(name) ?? name;
   const provider = quote.issuer;
   const keeper = quote.record_keeper;
   const price = BigInt(quote.price.amount);
   const cap = BigInt(acceptance.max_total.amount);
-  assert.equal(acceptance.quote_digest, digest(quote));
+  assert.equal(resolve(acceptance.quote_digest), digest(quote));
   assert.equal(acceptance.caller, quote.caller);
   assert.equal(acceptance.audience, provider);
   assert(unit(acceptance.max_total, quote.price) && cap >= price);
@@ -101,7 +109,7 @@ export function position(quote, acceptance, evidence) {
   // A late answer may reduce the payment allowed by a receipt already in hand.
   for (const [i, row] of evidence.entries()) {
     const caller = row.type === 'wwap.answer' ? row.audience : row.caller;
-    if (caller !== quote.caller || row.acceptance_digest !== accepted ||
+    if (caller !== quote.caller || resolve(row.acceptance_digest) !== accepted ||
         row.operation_key !== acceptance.operation_key) {
       errors[i] = mismatch;
     } else if (row.type === 'wwap.answer') {
@@ -124,14 +132,14 @@ export function position(quote, acceptance, evidence) {
   }
   for (const [i, row] of evidence.entries()) {
     if (row.type !== 'wwap.receipt' || errors[i]) continue;
-    const problem = receiptError(quote, row, answers.get(row.answer_digest) ?? allowed);
+    const problem = receiptError(quote, row, answers.get(resolve(row.answer_digest)) ?? allowed);
     if (problem) errors[i] = problem;
     else {
       const name = digest(row);
       if (!receipts.has(name)) receipts.set(name, { row, index: i, name, revision: BigInt(row.revision) });
     }
   }
-  const latest = latestReceipts(receipts, errors);
+  const latest = latestReceipts(receipts, errors, resolve);
   const charged = latest.some((row) => BigInt(row.charged.amount) > 0n);
   const conflict = latest.length > 1 || (refused && charged);
   let spent = 0n, held = cap;
