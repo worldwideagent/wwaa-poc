@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { digest, hash, payload } from './bytes.mjs';
 import { position } from './balance.mjs';
+import { reply } from './replies.mjs';
 
 const money = (amount) => ({ amount: String(amount), asset_id: 'test:credit', exponent: 2 });
 const payee = (amount) => ({ amount: String(amount), identity: 'seller', role: 'provider' });
@@ -11,11 +12,11 @@ const mismatch = 'BINDING_MISMATCH';
 function purchase(price, cap = price) {
   const quote = {
     type: 'wwap.quote', version: 1, issuer: 'seller', record_keeper: 'keeper', caller: 'buyer',
-    price: money(price), terms: { payees: [payee(price)] }, rail: 'test-credit',
+    price: money(price), terms: { payees: [payee(price)], deliver_within_seconds: 60 }, rail: 'test-credit',
   };
   const acceptance = {
     type: 'wwap.acceptance', version: 1, caller: 'buyer', audience: 'seller', operation_key: 'one',
-    max_total: money(cap), quote_digest: digest(quote),
+    max_total: money(cap), quote_digest: digest(quote), expires_at: '2026-12-01T12:00:00Z',
   };
   const scope = { version: 1, operation_key: 'one', acceptance_digest: digest(acceptance) };
   const receipt = (paid, held, back = 0) => ({
@@ -98,4 +99,42 @@ test('errors keep input order even when the answer comes last', () => {
   assert.deepEqual(read(split, other, answer).balance, {
     spent: '0', held: '12', free: '0', errors: [mismatch, 'ASSET_MISMATCH'],
   });
+});
+
+test('a return changes the amount owed but the receipt still proves there was a charge', () => {
+  const { quote, acceptance, scope, receipt, read } = purchase(12);
+  const answer = { ...scope, type: 'wwap.answer', audience: 'buyer', issuer: 'seller' };
+  const returned = { ...receipt(12, 0, 12), answer_digest: digest(answer) };
+  const compare = (...beside) => reply(quote, acceptance, answer, answer.type, { beside });
+  assert.deepEqual(compare(), { accepted: true, counts: false });
+  assert.deepEqual(compare({ ...returned, operation_key: 'two' }), { accepted: true, counts: false });
+  assert.deepEqual(compare({ ...returned, issuer: 'seller' }), { accepted: true, counts: false });
+  assert.deepEqual(compare(returned), { accepted: true, counts: true });
+  assert.deepEqual(read(answer, returned).balance, { free: '12', spent: '0', held: '0' });
+});
+
+test('do not interpret a payment rule the reader does not know', () => {
+  const { quote, acceptance, scope, receipt } = purchase(12);
+  const answer = {
+    ...scope, type: 'wwap.answer', audience: 'buyer', issuer: 'seller',
+    extensions: { 'urn:example:gift/1': true }, critical_extensions: ['urn:example:gift/1'],
+  };
+  const paid = { ...receipt(12, 0), answer_digest: digest(answer) };
+  assert.deepEqual(reply(quote, acceptance, paid, paid.type, { answer }), { error: 'UNSUPPORTED_CRITICAL' });
+  assert.deepEqual(reply(quote, acceptance, paid, answer.type), { error: mismatch });
+});
+
+test('the delivery time runs from the first accepted record and excludes the end instant', () => {
+  const { quote, acceptance, scope, operation } = purchase(12);
+  const first = { ...operation('seller', 'accepted'), revision: '1', recorded_at: '2026-12-01T11:59:00Z' };
+  const answer = {
+    ...scope, type: 'wwap.answer', audience: 'buyer', issuer: 'seller', issued_at: '2026-12-01T12:00:00Z',
+  };
+  const compare = (row, start = first) => reply(quote, acceptance, row, answer.type, { first: start });
+  assert.deepEqual(compare(answer), { accepted: true, late_charge: true });
+  assert.deepEqual(compare({ ...answer, issued_at: '2026-12-01T11:59:59Z' }), { accepted: true, late_charge: false });
+  const free = { ...answer, extensions: { 'charge/1': ['0'] }, critical_extensions: ['charge/1'] };
+  assert.deepEqual(compare(free), { accepted: true, late_charge: false });
+  assert.deepEqual(compare(answer, { ...first, revision: '2' }), { error: mismatch });
+  assert.deepEqual(compare(answer, { ...first, recorded_at: '2026-12-01T12:00:01Z' }), { error: mismatch });
 });

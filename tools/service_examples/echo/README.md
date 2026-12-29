@@ -21,9 +21,9 @@ standard's export and scoring commands. This part needs no WWAP SDK.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
-git -C run/echo-spec checkout --detach 2311ff86bbf373c7d4a3681e9072bacc8eca49d0
+git -C run/echo-spec checkout --detach a2dfb0db8e3408535933a0364c7d85a47122abf9
 export WWAP_STANDARD="$PWD/run/echo-spec/standard"
-set -- core/encoding core/digests core/signatures core/frames core/bodies core/set-aside core/lists core/balances
+set -- core/encoding core/digests core/signatures core/frames core/bodies core/replies core/set-aside core/lists core/balances
 python3 "$WWAP_STANDARD/conformance.py" export "$@" > run/echo-input.json
 node tools/service_examples/echo/score.mjs < run/echo-input.json > run/echo-output.json
 python3 "$WWAP_STANDARD/conformance.py" score "$@" < run/echo-output.json
@@ -32,7 +32,7 @@ node --test tools/service_examples/echo/check_price.mjs tools/service_examples/e
   tools/service_examples/echo/check_bodies.mjs
 ```
 
-Expect 258 passes across the eight groups. [The reader](score.mjs)
+Expect 307 passes across the nine groups. [The reader](score.mjs)
 uses [the byte operations](bytes.mjs) used for the live call. The live
 buyer reads the frame operation registry and Core record schema. The
 offline body checks also read the body schema and error registry.
@@ -52,6 +52,24 @@ refusal without the original papers. That alone cannot release a payment.
 The [reservation example](../actions/README.md#book-from-javascript)
 checks the signed decision against the buyer's saved acceptance and the
 record keeper named in the quote. An error reply is never that decision.
+
+## Compare one reply with a saved purchase
+
+The [reply exercise](replies.mjs) starts after signature and authority
+checks. It reuses the [payment checks](balance.mjs) for amounts, names
+and payees. Here `accepted` means that the record passed its check.
+
+- An answer can match the acceptance while the buyer still lacks a
+  decision. With `beside`, it `counts` if the provider's ready operation
+  names it or the keeper's receipt names it and shows a charge. Even
+  after a full return, the receipt still shows the original charge.
+- With `first`, the buyer checks whether the provider asked for money
+  after its delivery time ran out. The last second before that instant
+  is in time. At that instant a positive charge gives `late_charge`
+  true. A free answer does not.
+
+These are separate checks. A valid answer by itself cannot free the money
+set aside for the purchase.
 
 ## Account for an outside payment that is taken back
 
