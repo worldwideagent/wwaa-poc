@@ -92,7 +92,10 @@ def provider(offer, host="127.0.0.1"):
             check(settled.operation_key == sale.operation_key and settled.charged == credit(offer.units),
                   "The seller recorded a different purchase")
             check(book.count_bookings(path, seller.identity) == 1, "Expected one reservation")
-            yield {"bookings": 1, "seller_charge": str(settled.charged)}
+            scope = (seller.identity, settled.caller, settled.operation_key)
+            result = book.lookup(path, scope, "reserve-" + offer.service, offer.request)
+            yield {"bookings": 1, "seller_charge": str(settled.charged),
+                   "seller_operation": settled.operation_key, "seller_booking": result["booking"]}
 
 
 class Connection(Internet):

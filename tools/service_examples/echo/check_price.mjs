@@ -31,7 +31,7 @@ test('the caller chooses the rail and a fixed cap before the request', () => {
   const accept = (q) => checkPrice(q, provider, assets, 'test-credit');
   accept(quote('1'));
   accept(quote('40'));
-  assert.throws(() => accept(quote('41')), /exceeds 0.40 test credits/);
+  assert.throws(() => accept(quote('41')), /price exceeds local limit/);
   for (const amount of ['0', '9'.repeat(38), '040', '-1', '0.40', '4e1', 40]) {
     assert.throws(() => accept(quote(amount)), assert.AssertionError);
   }

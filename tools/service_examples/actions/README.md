@@ -30,6 +30,46 @@ python3 -m venv .venv/wwap
 
 Omit the app name for all four ordinary paths. Each result should show one booking, an initial `unknown` outcome, recovery by `lookup` and the net amount above. The pure Python signature implementation can take a few minutes.
 
+## Book from JavaScript
+
+The [buyer](buyer.mjs) uses Node.js built-ins and reads two public files
+from the standard, the Core schema and the frame operation registry.
+The [test driver](check_buyer.py) starts a Python seller with the SDK
+installed above. It supplies a trusted invitation and a local order.
+The JavaScript process makes its own purchase and checks the signed reply.
+
+These checks ran on Node.js 26.3.0 with the key types listed in the
+[Core caller guide](../echo/README.md). From the repository root, run
+
+```sh
+git clone https://github.com/worldwideagent/wwaa-spec.git run/booking-spec
+git -C run/booking-spec checkout --detach 337ce5d822e72aa125cb275c73ac3f108b82de7d
+export WWAP_STANDARD="$PWD/run/booking-spec/standard"
+node --test tools/service_examples/actions/check_buyer.mjs
+.venv/wwap/bin/python -B tools/service_examples/actions/check_buyer.py -v
+```
+
+To follow one ride, add `Booking.test_ride` to the last command.
+The same test runs for OpenStay, OpenMarket and OpenWork. Each order has
+its own directory. Its maximum is an integer in hundredths of a test credit.
+The seller may still decline if capacity runs out. The buyer explicitly
+allows that condition with `allowConditional` and checks the signed quote
+for `subject-to-availability/1`. A quote alone never confirms a booking.
+
+1. A limit one unit below the price stops the purchase before acceptance.
+2. At the approved price the buyer saves the signed acceptance. The worker
+   commits the reservation, then the worker and the seller both exit.
+3. A fresh process refuses changes to the price limit, request, service or
+   seller. With the original order it recovers by lookup over HTTPS.
+4. The buyer checks the receipt, booking reference, initial state and exact
+   request details. The driver compares the operation and booking with the
+   seller's records. A final process checks the saved result offline.
+
+Expect one reservation and one charge per app. This exercise ends at the
+initial booking. The Python examples below cover later changes and refunds.
+Use temporary test directories only. A pending purchase includes a local
+test key and has no backup.
+
 ## Give one buyer a limit across four sellers
 
 Run [the shared budget example](shared.py) with a single buyer, four

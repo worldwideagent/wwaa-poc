@@ -1,4 +1,4 @@
-// A single echo. The caller opts into test credits before asking for a price.
+// The caller chooses a test credit limit before asking for a price.
 import assert from 'node:assert/strict';
 import { limits, pays } from './balance.mjs';
 import { digest } from './bytes.mjs';
@@ -8,7 +8,7 @@ function total(allowed) {
   return [...allowed.values()].reduce((sum, amount) => sum + amount, 0n);
 }
 
-export function checkPrice(quote, provider, assets, rail) {
+export function checkPrice(quote, provider, assets, rail, maximum = 40n) {
   const { price, terms } = quote;
   assert.equal(quote.record_keeper, provider);
   assert.equal(quote.rail, rail);
@@ -25,7 +25,7 @@ export function checkPrice(quote, provider, assets, rail) {
   assert.equal(price.asset_id, 'test:credit');
   assert.equal(price.exponent, 2);
   assert(typeof price.amount === 'string' && /^[1-9][0-9]{0,37}$/.test(price.amount));
-  assert(BigInt(price.amount) <= 40n, 'echo exceeds 0.40 test credits');
+  assert(typeof maximum === 'bigint' && BigInt(price.amount) <= maximum, 'price exceeds local limit');
   assert(Number.isInteger(terms.retain_seconds) && terms.retain_seconds >= 86400);
   // One seller, with at most one optional source of its own.
   assert(Array.isArray(terms.payees) && [1, 2].includes(terms.payees.length));
