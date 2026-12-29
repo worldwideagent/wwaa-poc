@@ -78,9 +78,30 @@ operation key and acceptance. Silence or a pending decision leaves the
 purchase unresolved. A failed operation can involve a charge and is
 outside this example.
 
-The Python examples below cover later changes and refunds.
 Use temporary test directories only. A pending purchase includes a local
 test key and has no backup.
+
+## Check a later payment
+
+Run the [OpenStay adjustment test](check_buyer.py) with the setup above.
+
+```sh
+.venv/wwap/bin/python -B tools/service_examples/actions/check_buyer.py -v Adjustments
+```
+
+The booking costs 500 units. The seller first returns 125 and then
+returns the rest. The JavaScript buyer gets the new signed receipts by
+lookup. It shows 500 charged throughout, with net payments of 500, 375
+and finally 0. Asking again changes nothing. The three nights stay
+reserved. Cancellation is a separate action.
+
+Ordinary reads recheck the saved replies offline. Passing `refresh` to
+[the buyer](buyer.mjs) after its directory and port requires a completed
+purchase and can only ask about that purchase. The original acceptance
+and reply stay on disk. Each new decision gets its own file. The buyer
+checks both revisions, the link to the previous receipt when present,
+and the amounts across any gap. A conflicting signed correction stops
+this example and leaves both records for review.
 
 ## Give one buyer a limit across four sellers
 

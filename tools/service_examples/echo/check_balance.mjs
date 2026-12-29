@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { digest, hash, payload } from './bytes.mjs';
 import { position } from './balance.mjs';
 import { reply } from './replies.mjs';
+import { newer } from './price.mjs';
 
 const money = (amount) => ({ amount: String(amount), asset_id: 'test:credit', exponent: 2 });
 const payee = (amount) => ({ amount: String(amount), identity: 'seller', role: 'provider' });
@@ -111,6 +112,39 @@ test('a return changes the amount owed but the receipt still proves there was a 
   assert.deepEqual(compare({ ...returned, issuer: 'seller' }), { accepted: true, counts: false });
   assert.deepEqual(compare(returned), { accepted: true, counts: true });
   assert.deepEqual(read(answer, returned).balance, { free: '12', spent: '0', held: '0' });
+});
+
+test('a missed return can be followed but a conflicting correction cannot replace the saved line', () => {
+  const { quote, acceptance, scope, receipt, operation } = purchase(12);
+  const answer = { ...scope, type: 'wwap.answer', audience: 'buyer', issuer: 'seller' };
+  const answer_digest = digest(answer);
+  const result = (number, row) => ({
+    operation: {
+      ...operation('seller', 'ready'), operation_id: 'a', revision: String(number),
+      answer_digest, receipt_digest: digest(row),
+    },
+    answer, receipt: row,
+  });
+  const first = result(2, { ...receipt(12, 0), answer_digest });
+  const part = result(3, {
+    ...receipt(12, 0, 5), answer_digest, revision: '2', previous: digest(first.receipt),
+  });
+  const full = result(4, {
+    ...receipt(12, 0, 12), answer_digest, revision: '3', previous: digest(part.receipt),
+  });
+  const advance = (next, ...held) => newer(quote, acceptance, held, next);
+  assert.equal(advance(first, first), false);
+  assert.equal(advance(part, first), true);
+  assert.equal(advance(full, first), true);
+  assert.equal(advance(full, first, part), true);
+  for (const next of [
+    first,
+    result(3, full.receipt),
+    result(4, { ...full.receipt, receipt_id: 'b' }),
+    result(4, { ...full.receipt, previous: digest(first.receipt) }),
+    result(4, { ...full.receipt, previous: digest(answer) }),
+    result(4, { ...full.receipt, returned: money(4), status: 'booked' }),
+  ]) assert.throws(() => advance(next, first, part), assert.AssertionError);
 });
 
 test('do not interpret a payment rule the reader does not know', () => {
