@@ -19,6 +19,10 @@ and recover it after both the worker and the Python seller exit.
 The caller uses only Node.js and public files from the Core draft. The Python
 SDK plays the seller in the live exchange.
 
+To receive a public listing while the publisher is offline, try the
+[JavaScript mailbox reader](mail/README.md). It saves a verified answer
+before confirming delivery and can repeat the confirmation after a restart.
+
 ## Run the examples
 
 From the root of this repository, use Python 3.11 or later. The setup downloads the public SDK with Git and installs its canonical JSON dependency with pip. The example itself runs offline. Keep this checkout separate from the SDK used for the T17 payment race.

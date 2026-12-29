@@ -10,6 +10,8 @@ const paths = {
   accept: '/wwap/v1/consultations',
   lookup: '/wwap/v1/operations/lookup',
   'open-operations': '/wwap/v1/operations/open',
+  find: '/wwap/v1/mesh/find',
+  put: '/wwap/v1/mesh/put',
 };
 
 export function binding(mode) {
@@ -31,7 +33,7 @@ async function web(address, op, body) {
   const headers = body ? { 'Content-Type': 'application/json', 'Content-Length': body.length } : {};
   const res = await new Promise((resolve, reject) => {
     const req = https(
-      { ...address, agent: false, method: body ? 'POST' : 'GET', path: paths[op], headers },
+      { agent: false, ...address, method: body ? 'POST' : 'GET', path: paths[op], headers },
       resolve
     );
     req.on('error', reject);

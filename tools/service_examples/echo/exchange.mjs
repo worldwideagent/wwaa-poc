@@ -16,8 +16,8 @@ const echo = {
 const exact = (got, want) => assert.deepStrictEqual(Object.keys(got).sort(), [...want].sort());
 const empty = (x) => assert.deepEqual(x, []);
 const type = (name) => 'wwap.' + name;
-function shape(r, name, critical = []) {
-  const schema = definitions[type(name)];
+export function shape(r, name, critical = [], schemas = definitions) {
+  const schema = schemas[type(name)];
   assert.equal(r.type, type(name));
   assert.equal(r.version, 1);
   for (const k of schema.required) assert(Object.hasOwn(r, k), name + ' missing ' + k);
@@ -28,16 +28,11 @@ const info = (b, media_type) => ({ size: String(b.length), media_type, digest: r
 export const who = (r) => digest(r);
 export const evidenceOf = (r) => ({ identity_records: [r], revocations: [], delegations: [] });
 
-// One configured provider name. We only accept its first record and direct grants.
-export class Buyer {
-  constructor(owner, provider, service, input, rail = 'none', policy = echo) {
-    this.owner = owner;
+// One configured name. We only accept its first record and direct grants.
+export class Peer {
+  constructor(provider, schemas = definitions) {
     this.provider = provider;
-    this.service = service;
-    this.input = input;
-    this.policy = policy;
-    this.rail = rail;
-    this.caller = who(owner.identity);
+    this.schemas = schemas;
     this.grants = new Map();
   }
   learn(e) {
@@ -66,7 +61,7 @@ export class Buyer {
     }
   }
   verify(r, name, purpose, at, critical) {
-    shape(r, name, critical);
+    shape(r, name, critical, this.schemas);
     assert.equal(r.issuer, this.provider);
     const kid = r.signatures[0].key_id;
     let key = this.root;
@@ -79,6 +74,18 @@ export class Buyer {
       key = grant.key;
     }
     check(r, type(name), key);
+  }
+}
+
+export class Buyer extends Peer {
+  constructor(owner, provider, service, input, rail = 'none', policy = echo) {
+    super(provider);
+    this.owner = owner;
+    this.service = service;
+    this.input = input;
+    this.policy = policy;
+    this.rail = rail;
+    this.caller = who(owner.identity);
   }
   manifest(m, at = now()) {
     shape(m, 'manifest');

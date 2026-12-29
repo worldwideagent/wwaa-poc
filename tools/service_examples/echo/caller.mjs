@@ -18,7 +18,7 @@ import { binding } from './binding.mjs';
 import { Buyer } from './exchange.mjs';
 import { newer } from './price.mjs';
 
-function save(dir, file, b) {
+export function save(dir, file, b) {
   const temp = join(dir, id());
   writeFileSync(temp, b, { mode: 0o600, flush: true, flag: 'wx' });
   try {
