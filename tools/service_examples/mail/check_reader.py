@@ -37,12 +37,12 @@ class Pickup(unittest.TestCase):
         with TemporaryDirectory() as temp:
             folder = Path(temp)
 
-            def buyer(action):
-                cmd = ["node", str(Path(__file__).with_name("reader.mjs")), temp, action]
+            def buyer(action, *args):
+                cmd = ["node", str(Path(__file__).with_name("reader.mjs")), temp, action, *args]
                 result = subprocess.run(cmd, capture_output=True, text=True, timeout=90, check=False)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 if action in ("read", "confirm"):
-                    self.assertIn("TLSv1.3", result.stderr)
+                    self.assertEqual(result.stderr.count("TLSv1.3"), 2 if args == ("0",) else 1)
                 else:
                     self.assertEqual(result.stderr, "")
                 return json.loads(result.stdout)
@@ -74,7 +74,7 @@ class Pickup(unittest.TestCase):
 
             # Only the office needs to come back for the buyer to collect the offer.
             with participant(*desk):
-                pickup = buyer("read")
+                pickup = buyer("read", "0")
                 # The 90-day listing travels in a parcel that can wait only 30 days.
                 expiry = parse_time(pickup["expires"])
                 self.assertLess(expiry, parse_time(offer["expires_at"]))
