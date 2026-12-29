@@ -4,11 +4,14 @@ import { comparePage } from './lists.mjs';
 import { balances } from './returns.mjs';
 import { bytes, encode, readObject, hash, raw, payload, keyId, unframe, good } from './bytes.mjs';
 const inputs = JSON.parse(fs.readFileSync(0));
+// The live caller and earlier groups need no message schema or error registry.
+const bodyReader = inputs['core/bodies'] && (await import('./bodies.mjs')).checkBody;
 function otherName(c) {
   const other = 'test-shake256-512';
   return c.algorithms?.includes(other) ? (row) => hash(payload(row), other) : undefined;
 }
 const read = {
+  'core/bodies': bodyReader,
   'core/balances': (c) => balances(c.free, c.steps),
   'core/lists': (c) => {
     const { records } = inputs['core/lists'];

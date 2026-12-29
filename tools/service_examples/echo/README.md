@@ -21,22 +21,37 @@ standard's export and scoring commands. This part needs no WWAP SDK.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
-git -C run/echo-spec checkout --detach 337ce5d822e72aa125cb275c73ac3f108b82de7d
+git -C run/echo-spec checkout --detach 2311ff86bbf373c7d4a3681e9072bacc8eca49d0
 export WWAP_STANDARD="$PWD/run/echo-spec/standard"
-set -- core/encoding core/digests core/signatures core/frames core/set-aside core/lists core/balances
+set -- core/encoding core/digests core/signatures core/frames core/bodies core/set-aside core/lists core/balances
 python3 "$WWAP_STANDARD/conformance.py" export "$@" > run/echo-input.json
 node tools/service_examples/echo/score.mjs < run/echo-input.json > run/echo-output.json
 python3 "$WWAP_STANDARD/conformance.py" score "$@" < run/echo-output.json
 node --test tools/service_examples/echo/check_price.mjs tools/service_examples/echo/check_balance.mjs \
-  tools/service_examples/echo/check_lists.mjs tools/service_examples/echo/check_returns.mjs
+  tools/service_examples/echo/check_lists.mjs tools/service_examples/echo/check_returns.mjs \
+  tools/service_examples/echo/check_bodies.mjs
 ```
 
-Expect 179 passes across the seven groups. [The reader](score.mjs)
-uses [the byte operations](bytes.mjs) used for the live call. The only
-standard files the JavaScript modules read are the operation registry
-and the Core record schema. An unavailable signature algorithm stops the
+Expect 258 passes across the eight groups. [The reader](score.mjs)
+uses [the byte operations](bytes.mjs) used for the live call. The live
+buyer reads the frame operation registry and Core record schema. The
+offline body checks also read the body schema and error registry.
+An unavailable signature algorithm stops the
 run. A failed signature check returns a boolean. The separate price tests
 cover the spending limit, payees, receipt links and remaining holds.
+
+## Check the message before the records
+
+The [body reader](bodies.mjs) checks the 79 `core/bodies` inputs from
+the published table and schemas. For example, a quote must bring its
+documents with it. A Submit request can carry files in parts. Each file
+must occur once and a record in the message must name its digest.
+
+The reader checks the outer message. A well-formed lookup can report a
+refusal without the original papers. That alone cannot release a payment.
+The [reservation example](../actions/README.md#book-from-javascript)
+checks the signed decision against the buyer's saved acceptance and the
+record keeper named in the quote. An error reply is never that decision.
 
 ## Account for an outside payment that is taken back
 
