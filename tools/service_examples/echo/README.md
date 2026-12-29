@@ -229,7 +229,8 @@ so the check adds the amounts for each identity and role (WIR-036).
    digest for lookup. It checks the provider's records and returned
    content against the original purchase. A paid answer requires a signed
    receipt naming the answer for the agreed amount after any reduction,
-   with nothing returned or still chargeable.
+   with nothing still chargeable. Subtract the amount already returned
+   to get the net payment.
    A lost reply leaves the full amount set aside, even after a timeout.
 4. With the seller offline the caller checks the saved answer again.
    A different service, message, payment method, stored limit or reply
@@ -281,7 +282,9 @@ This is a single-operation test on a trusted temporary filesystem. It
 stores a disposable private key in an unencrypted file with mode 0600.
 There is no off-host backup. Use only local test sellers and synthetic data.
 The example accepts one initial identity key and direct working keys.
-Test credits have no value. The live example excludes real payments,
-refunds, later reconciliation, changes of key, revocations and profiles.
+Test credits have no value. The live example can follow a single line of
+receipt revisions, including partial and full returns. See the
+[reservation test](../actions/README.md#check-a-later-payment).
+It excludes real payments, changes of key, revocations and profiles.
 It handles only one critical extension, `charge/1` on an answer.
 It checks a subset of Core and has no claim to general conformance.

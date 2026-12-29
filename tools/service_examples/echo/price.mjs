@@ -1,6 +1,6 @@
 // The caller chooses a test credit limit before asking for a price.
 import assert from 'node:assert/strict';
-import { limits, pays } from './balance.mjs';
+import { limits, pays, position, whole } from './balance.mjs';
 import { digest } from './bytes.mjs';
 
 function total(allowed) {
@@ -50,15 +50,37 @@ export function checkReceipt(quote, receipt, answer) {
     assert.equal(receipt.answer_digest, digest(answer));
   }
   assert.equal(receipt.rail, quote.rail);
-  assert(['booked', 'settled'].includes(receipt.status));
   assert.deepEqual(receipt.charged, { ...quote.price, amount: String(due) });
+  const back = receipt.returned.amount;
+  assert(whole(back) && BigInt(back) <= due);
+  assert.deepEqual(receipt.returned, { ...quote.price, amount: back });
+  if (due > 0n && BigInt(back) === due) assert.equal(receipt.status, 'reversed');
+  else assert(['booked', 'settled'].includes(receipt.status));
   const zero = { ...quote.price, amount: '0' };
-  assert.deepEqual(receipt.returned, zero);
   assert.deepEqual(receipt.still_chargeable, zero);
-  // This is the first receipt we have seen. The keeper may already
-  // have replaced its initial hold with the charge (WIR-036, WIR-041).
+  // Even the first receipt seen may follow an earlier hold.
   assert(typeof receipt.revision === 'string' && /^[1-9][0-9]{0,37}$/.test(receipt.revision));
   if (receipt.revision === '1') assert.equal(receipt.previous, null);
   else assert(typeof receipt.previous === 'string' && /^shake256-512:[a-f0-9]{128}$/.test(receipt.previous));
   assert(pays(receipt.payees, allowed, due));
+}
+
+// Only after each reply passed the signature, purchase and content checks.
+// Follow a single line of paid decisions. A missed revision is possible.
+export function newer(quote, acceptance, history, next) {
+  const last = history.at(-1);
+  const prior = last.operation;
+  const current = next.operation;
+  assert(last.receipt && next.receipt);
+  assert.equal(current.operation_id, prior.operation_id);
+  assert.equal(current.answer_digest, prior.answer_digest);
+  if (digest(prior) === digest(current)) return false;
+  assert(BigInt(current.revision) > BigInt(prior.revision));
+  if (digest(next.receipt) !== digest(last.receipt)) {
+    assert(BigInt(next.receipt.revision) > BigInt(last.receipt.revision));
+  }
+  const papers = [next.answer, ...history.map((r) => r.receipt), next.receipt];
+  const { conflict, balance } = position(quote, acceptance, papers);
+  assert(!conflict && !balance.errors, 'conflicting or inconsistent payment');
+  return true;
 }

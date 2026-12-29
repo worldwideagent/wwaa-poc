@@ -287,11 +287,15 @@ export class Buyer {
     const content = bytes(reply.content);
     assert(content.length <= 2097152);
     assert.deepEqual(info(content, this.media), r.content);
+    const charged = receipt?.charged.amount ?? '0';
+    const returned = receipt?.returned.amount ?? '0';
     return {
       ...purchase,
       answer: o.answer_digest,
       content: r.content.digest,
-      charged: receipt?.charged.amount ?? '0',
+      charged,
+      returned,
+      net: String(BigInt(charged) - BigInt(returned)),
       receipt: o.receipt_digest,
       receipt_revision: receipt?.revision ?? null,
       ...this.policy.result(content, this.input),

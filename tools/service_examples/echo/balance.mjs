@@ -6,7 +6,7 @@ import { digest } from './bytes.mjs';
 const unit = (a, b) => a.asset_id === b.asset_id && a.exponent === b.exponent;
 const pair = (row) => JSON.stringify([row.identity, row.role]);
 const mismatch = 'BINDING_MISMATCH';
-const whole = (amount) => typeof amount === 'string' && /^(0|[1-9][0-9]{0,37})$/.test(amount);
+export const whole = (amount) => typeof amount === 'string' && /^(0|[1-9][0-9]{0,37})$/.test(amount);
 
 // charge/1 follows quote order. Receipt rows may split or reorder the amounts.
 export function limits(payees, amounts) {

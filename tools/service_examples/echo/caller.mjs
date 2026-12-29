@@ -5,6 +5,7 @@ import {
   openSync,
   closeSync,
   fsyncSync,
+  readdirSync,
   readFileSync,
   writeFileSync,
   existsSync,
@@ -15,6 +16,7 @@ import { join } from 'node:path';
 import { first, decode, encode, bytes, id, now, check, digest } from './bytes.mjs';
 import { binding } from './binding.mjs';
 import { Buyer } from './exchange.mjs';
+import { newer } from './price.mjs';
 
 function save(dir, file, b) {
   const temp = join(dir, id());
@@ -33,7 +35,7 @@ function save(dir, file, b) {
 }
 
 export async function purchase({ dir, port, name, service, text, mode, rail, action = 'exchange', policy }) {
-  assert(['exchange', 'inspect'].includes(action), 'unknown test action');
+  assert(['exchange', 'inspect', 'refresh'].includes(action), 'unknown test action');
   assert(/^shake256-512:[a-f0-9]{128}$/.test(name));
   assert(['none', 'test-credit'].includes(rail), 'unknown test payment');
   const path = (file) => join(dir, file);
@@ -45,6 +47,7 @@ export async function purchase({ dir, port, name, service, text, mode, rail, act
   const resume = existsSync(path('pending'));
   assert(action !== 'inspect' || resume, 'no saved purchase to inspect');
   const done = existsSync(path('result'));
+  assert(action !== 'refresh' || (done && rail === 'test-credit'), 'no completed payment to refresh');
   assert(!done || resume, 'missing signed purchase');
   const saved = resume ? decode(readFileSync(path('pending'))) : null;
   if (saved) {
@@ -54,6 +57,8 @@ export async function purchase({ dir, port, name, service, text, mode, rail, act
   const owner = saved ? { identity: saved.identity, privateKey: createPrivateKey(saved.pem) } : first();
   check(owner.identity, 'wwap.identity', owner.identity.keys[0]);
   const buyer = new Buyer(owner, name, service, Buffer.from(text), rail, policy);
+  const history = [];
+  const resultFile = () => history.length ? 'result.' + history.length : 'result';
   let op, request, acceptance;
   if (resume) {
     const prior = binding(saved.binding ?? 'frame-stream').acceptance(bytes(saved.sent));
@@ -64,9 +69,23 @@ export async function purchase({ dir, port, name, service, text, mode, rail, act
       return buyer.inspect(acceptance, question.record, page);
     }
     if (done) {
-      const { reply, checked, op } = decode(readFileSync(path('result')));
-      assert(['accept', 'lookup'].includes(op));
-      return { from: 'disk', ...buyer.finish(acceptance, reply, op, checked) };
+      // Each file is a complete signed reply. Recheck the original and all corrections.
+      const files = readdirSync(dir);
+      if (files.some((name) => name.startsWith('review-'))) {
+        console.error('Conflicting signed replies need review before using this payment.');
+        throw Error('payment under review');
+      }
+      const corrections = files.filter((name) => /^result\.\d+$/.test(name)).length;
+      let latest;
+      do {
+        const entry = decode(readFileSync(path(resultFile())));
+        assert(entry.op === 'lookup' || (!history.length && entry.op === 'accept'));
+        latest = buyer.finish(acceptance, entry.reply, entry.op, entry.checked);
+        if (history.length) assert(newer(buyer.quote, acceptance, history, entry.reply));
+        history.push(entry.reply);
+      } while (history.length <= corrections);
+      if (action !== 'refresh') return { from: 'disk', ...latest };
+      assert(history.at(-1).receipt, 'no receipt to refresh');
     }
     // A prior purchase remains recoverable when the offer has disappeared.
     op = 'lookup';
@@ -108,7 +127,23 @@ export async function purchase({ dir, port, name, service, text, mode, rail, act
   const reply = await call(op, request);
   const checked = now();
   const result = buyer.finish(acceptance, reply, op, checked);
-  save(dir, 'result', encode({ checked, reply, op }));
+  const record = encode({ checked, reply, op });
+  if (history.length) {
+    if (history.slice(0, -1).some((prior) => digest(prior.operation) === digest(reply.operation))) {
+      console.error('The reply repeats an older decision. The newer receipt is still on disk.');
+      throw Error('old decision');
+    }
+    try {
+      if (!newer(buyer.quote, acceptance, history, reply)) return { from: op, ...result };
+    } catch (error) {
+      // Keep both signed statements for the owner. Never replace the earlier decision.
+      console.error('The signed reply disagrees with the saved payment. Review both records.');
+      const review = 'review-' + digest(reply.operation).split(':')[1];
+      if (!existsSync(path(review))) save(dir, review, record);
+      throw error;
+    }
+  }
+  save(dir, resultFile(), record);
   return { from: op, ...result };
 }
 export async function command(run) {

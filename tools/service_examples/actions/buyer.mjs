@@ -51,9 +51,10 @@ export function reservation(order) {
 }
 
 if (import.meta.main) {
-  const [dir, port] = process.argv.slice(2);
+  const [dir, port, action = 'exchange'] = process.argv.slice(2);
   await command(() => {
+    assert(['exchange', 'refresh'].includes(action));
     const order = readObject(readFileSync(join(dir, 'order.json')));
-    return purchase({ dir, port, ...reservation(order) });
+    return purchase({ dir, port, action, ...reservation(order) });
   });
 }

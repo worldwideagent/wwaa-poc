@@ -20,14 +20,14 @@ from wwaa import Agent
 from wwaa.net.local import Crashed
 
 
-def run_buyer(folder, address, order):
+def run_buyer(folder, address, order, action="exchange"):
     (folder / "order.json").write_text(json.dumps(order))
     port = 0
     if address:
         port = urlsplit(address["url"]).port
         cert = ssl.DER_cert_to_PEM_cert(base64.b64decode(address["ca"]))
         (folder / "ca.pem").write_text(cert)
-    return subprocess.run(["node", str(Path(__file__).with_name("buyer.mjs")), str(folder), str(port)],
+    return subprocess.run(["node", str(Path(__file__).with_name("buyer.mjs")), str(folder), str(port), action],
                           capture_output=True, text=True, timeout=90, check=False)
 
 
@@ -177,6 +177,72 @@ class LastPlace(unittest.TestCase):
                     self.assertFalse(sale.charged or sale.still_chargeable)
                 self.assertEqual(recover(folder, None), {**result, "from": "disk"})
             self.assertEqual(book.count_bookings(path, seller.identity), 1)
+
+
+class Adjustments(unittest.TestCase):
+    def test_a_later_receipt_changes_the_payment_for_one_stay(self):
+        offer = EXAMPLES["OpenStay"]
+        with TemporaryDirectory() as temp:
+            folder = Path(temp)
+            path = folder / "business.db"
+            book.create(path)
+            with Agent.create(folder / "seller", "seller", passphrase=secrets.token_urlsafe()) as seller:
+                order = {"provider": seller.identity, "service": "reserve-stay", "request": offer.request,
+                         "maximum": offer.units, "allowConditional": True}
+                offer_services(seller, path, offer)
+                calls = []
+
+                class Counter:
+                    identity = seller.identity
+                    endpoints = seller.endpoints
+
+                    def handle(self, operation, body):
+                        calls.append(operation)
+                        return seller.handle(operation, body)
+
+                def read(address=None, action="exchange"):
+                    run = run_buyer(folder, address, order, action)
+                    self.assertEqual(run.returncode, 0, run.stderr)
+                    return json.loads(run.stdout)
+
+                with serve(Counter(), "127.0.0.1") as address:
+                    empty = run_buyer(folder, address, order, "refresh")
+                    self.assertNotEqual(empty.returncode, 0)
+                    self.assertEqual(calls, [])
+                    self.assertFalse((folder / "pending").exists())
+                    paid = read(address)
+                    self.assertEqual(paid["charged"], "500")
+                    self.assertEqual(paid["from"], "accept")
+                    original = (folder / "result").read_bytes()
+                    pending = (folder / "pending").read_bytes()
+                    sale, = seller.desk.sales()
+                    who = sale.caller, sale.operation_key
+                    self.assertEqual(paid["operation"], sale.operation_key)
+                    calls.clear()
+                    seller.desk.refund(*who, total=credit(125))
+                    part = read(address, "refresh")
+                    self.assertEqual(part["from"], "lookup")
+                    self.assertEqual((part["charged"], part["returned"], part["net"]), ("500", "125", "375"))
+                    self.assertEqual(read(), {**part, "from": "disk"})
+                    self.assertEqual(read(address, "refresh"), part)
+                    self.assertFalse((folder / "result.2").exists())
+                    seller.desk.refund(*who)
+                    sale = seller.desk.refund(*who)
+                    self.assertEqual(sale.returned, credit(500))
+                    full = read(address, "refresh")
+                    self.assertEqual((full["charged"], full["returned"], full["net"]), ("500", "500", "0"))
+                    self.assertEqual(calls, ["lookup"] * 3)
+
+                self.assertEqual(read(), {**full, "from": "disk"})
+                self.assertEqual((folder / "result").read_bytes(), original)
+                self.assertEqual((folder / "pending").read_bytes(), pending)
+                self.assertEqual(len(list(folder.glob("result.*"))), 2)
+                for key in ("operation", "answer", "acceptance", "reservation"):
+                    self.assertEqual(paid[key], part[key])
+                    self.assertEqual(part[key], full[key])
+                self.assertEqual(len({paid["receipt"], part["receipt"], full["receipt"]}), 3)
+                self.assertEqual(book.count_bookings(path, seller.identity), 1)
+                self.assertFalse(book.available(path, seller.identity, offer))
 
 
 if __name__ == "__main__":

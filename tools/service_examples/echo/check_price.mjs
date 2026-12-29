@@ -72,8 +72,20 @@ test('a paid result needs a matching receipt and no outstanding hold', () => {
     { payees: payees('39') },
     { status: 'reversed' },
     { still_chargeable: money('1') },
-    { returned: money('1') },
+    { returned: money('40') },
+    { returned: money('41'), status: 'reversed' },
+    { returned: money('1'), status: 'reversed' },
+    { returned: money('01') },
+    { returned: money('-1') },
+    { returned: money(1) },
+    { returned: { ...money('1'), exponent: 3 } },
   ]) assert.throws(() => checkReceipt(q, { ...receipt, ...change }, answer), assert.AssertionError);
+});
+
+test('the first receipt seen can already show a partial or full return', () => {
+  const q = quote('40');
+  checkReceipt(q, { ...receipt, returned: money('1') }, answer);
+  checkReceipt(q, { ...receipt, returned: money('40'), status: 'reversed' }, answer);
 });
 
 const reduced = (...amounts) => ({
