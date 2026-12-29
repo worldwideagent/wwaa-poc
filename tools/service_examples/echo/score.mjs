@@ -10,12 +10,17 @@ const inputs = JSON.parse(fs.readFileSync(0));
 // The live caller and earlier groups need no message schema or error registry.
 const bodyReader = inputs['core/bodies'] && (await import('./bodies.mjs')).checkBody;
 const formReader = inputs['core/forms'] && (await import('./forms.mjs')).form;
+const identities = inputs['core/identities'] && (await import('./identity.mjs')).identity;
+const authority = (inputs['core/signers'] || inputs['core/manifests']) && await import('./authority.mjs');
 function otherName(c) {
   const other = 'test-shake256-512';
   return c.algorithms?.includes(other) ? (row) => hash(payload(row), other) : undefined;
 }
 const checked = (error) => error ? { error } : { accepted: true };
 const read = {
+  'core/identities': (c) => identities(c, inputs['core/identities'].records),
+  'core/manifests': (c) => authority.manifest(c, inputs['core/manifests'].records),
+  'core/signers': (c) => authority.signer(c, inputs['core/signers'].records),
   'core/forms': formReader,
   'core/agreements': agreement,
   'core/reaches': reach,
