@@ -19,6 +19,7 @@ from replacement import exercise as replace_seller
 from shared import exercise as shared_budget
 from wwaa import LocalNetwork, OutcomeUnknown, StillWorking
 from wwaa.errors import NoReply, NotDelivered, QuoteExpired, Unreachable
+from wwaa.mesh import MeshNode
 from wwaa.net.local import Crashed
 from wwaa.standard.encoding import digest
 
@@ -217,6 +218,42 @@ class SharedBudget(unittest.TestCase):
 
 
 class Reopening(unittest.TestCase):
+    def test_offline_readers_remember_a_withdrawal_without_losing_the_booking(self):
+        for offer in (RIDE, ROOM, LAMP, TASK):
+            with self.subTest(app=offer.name), TemporaryDirectory() as folder, LocalNetwork() as net:
+                path = Path(folder) / "business.db"
+                book.create(path)
+                seller = net.agent("seller", purposes=("mesh", "offer", "serve", "record-payment"))
+                offer_services(seller, path, offer)
+                service = "reserve-" + offer.service
+                buyer = net.agent("first", limit=credit(BUDGET))
+                with discovery.directories(net) as directories:
+                    provider = directories.discover(seller, buyer, offer, service)
+                    # Each reader also has the live offer on disk, from an earlier file exchange.
+                    for _, reader in directories.pairs:
+                        discovery.ingest(reader, directories.original, provider)
+                    paid = buyer.ask(provider, service, offer.request)
+                    accepts = net.count("accept")
+                    directories.withdraw(seller)
+                    last = directories._current()
+
+                # The directories are gone. Only the previously verified withdrawal can be shown.
+                offline = []
+                for _, previous in directories.pairs:
+                    with MeshNode(net.restart(previous.agent), mesh=directories.mesh) as reader:
+                        result = reader.find(directories.topic)
+                        self.assertFalse(result.report.answers)
+                        self.assertEqual(len(result.records), 0)
+                        self.assertEqual([digest(w) for w in result.withdrawals], [digest(last)])
+                        offline.append(result)
+                with self.assertRaises(discovery.Unavailable):
+                    discovery.select(offline, directories.topic, service)
+                again = net.restart("first").ask(provider, service, offer.request)
+                self.assertTrue(again.continued)
+                self.assertEqual((again.operation, again.content), (paid.operation, paid.content))
+                self.assertEqual(net.count("accept"), accepts)
+                self.assertEqual(book.count_bookings(path, provider), 1)
+
     def test_reopening_preserves_the_original_booking(self):
         for offer in (RIDE, ROOM, LAMP, TASK):
             for returning in (False, True):
