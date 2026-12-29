@@ -16,21 +16,37 @@ standard's export and scoring commands. This part needs no WWAP SDK.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
-git -C run/echo-spec checkout --detach 405f93ac9d500c90037a758e8e2228dc91c7b4dd
+git -C run/echo-spec checkout --detach 53a7f9c51cd44e734a03d7cea39252ab6e31867e
 export WWAP_STANDARD="$PWD/run/echo-spec/standard"
-set -- core/encoding core/digests core/signatures core/frames core/set-aside
+set -- core/encoding core/digests core/signatures core/frames core/set-aside core/lists
 python3 "$WWAP_STANDARD/conformance.py" export "$@" > run/echo-input.json
 node tools/service_examples/echo/score.mjs < run/echo-input.json > run/echo-output.json
 python3 "$WWAP_STANDARD/conformance.py" score "$@" < run/echo-output.json
-node --test tools/service_examples/echo/check_price.mjs tools/service_examples/echo/check_balance.mjs
+node --test tools/service_examples/echo/check_price.mjs tools/service_examples/echo/check_balance.mjs \
+  tools/service_examples/echo/check_lists.mjs
 ```
 
-Expect 123 passes across the five groups. [The reader](score.mjs)
+Expect 153 passes across the six groups. [The reader](score.mjs)
 uses [the byte operations](bytes.mjs) used for the live call. The only
 standard files the JavaScript modules read are the operation registry
 and the Core record schema. An unavailable signature algorithm stops the
 run. A failed signature check returns a boolean. The separate price tests
 cover the spending limit, payees, receipt links and remaining holds.
+
+## Read the next page after a lost host
+
+The 30 `core/lists` cases exercise [one page at a time](lists.mjs)
+under WIR-055. They start after record and signature checks. The
+requester checks the parties and nonce, then reads the greatest digest
+across the operations and other entries. When `more` is true that digest
+goes in `after` on the next request. A page with no such digest cannot
+ask the reader to continue.
+
+The two results answer different questions. `ask_after` tells the reader
+where to resume. `change_applied` tells it whether the issuer reports the
+required identity sequence and effective revocations. Even the last page
+can arrive before those changes. This offline example does not decide
+whether to buy a replacement.
 
 ## Check what a single purchase leaves available
 
