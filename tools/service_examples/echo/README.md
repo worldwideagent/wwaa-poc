@@ -24,7 +24,7 @@ git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
 git -C run/echo-spec checkout --detach 79d28c7cb31ecad77d957119f95ec3a18a248fc5
 export WWAP_STANDARD="$PWD/run/echo-spec/standard"
 set -- core/encoding core/digests core/signatures core/frames core/bodies core/forms \
-  core/agreements core/reaches \
+  core/identities core/signers core/manifests core/agreements core/reaches \
   core/requests core/quotes core/replies core/set-aside core/lists core/balances core/conversions
 python3 "$WWAP_STANDARD/conformance.py" export "$@" > run/echo-input.json
 node tools/service_examples/echo/score.mjs < run/echo-input.json > run/echo-output.json
@@ -32,14 +32,16 @@ python3 "$WWAP_STANDARD/conformance.py" score "$@" < run/echo-output.json
 node --test tools/service_examples/echo/check_price.mjs tools/service_examples/echo/check_balance.mjs \
   tools/service_examples/echo/check_lists.mjs tools/service_examples/echo/check_returns.mjs \
   tools/service_examples/echo/check_bodies.mjs tools/service_examples/echo/check_offer.mjs \
-  tools/service_examples/echo/check_extension.mjs tools/service_examples/echo/check_forms.mjs
+  tools/service_examples/echo/check_extension.mjs tools/service_examples/echo/check_forms.mjs \
+  tools/service_examples/echo/check_authority.mjs
 ```
 
-Expect 552 passes across the fifteen groups. [The reader](score.mjs)
+Expect 702 passes across 18 groups. [The reader](score.mjs)
 uses [the byte operations](bytes.mjs) used for the live call. The live
 buyer reads the frame operation registry and Core record schema. The
 offline body checks also read the body schema and error registry.
 The form checks add the bindings, extensions and signature suite registries.
+The authority checks use the signer and purpose from the record type registry.
 The offer checks read the service kinds, uses, rails, refund rules and payee roles.
 An unavailable signature algorithm stops the
 run. A failed signature check returns a boolean. The separate price tests
@@ -60,6 +62,25 @@ signature values. It expands the size example before counting bytes.
 The signatures in this exercise are placeholders. A pass says nothing
 about who signed, what they may do or whether a record is current.
 The live buyer never takes a form result as permission to spend.
+
+## Check who can speak for an identity
+
+[Read an identity](identity.mjs) from its first record or continue a
+confirmed history. When keys change, count the old and new sets separately.
+A shared key can count once in each. If the change is valid, older evidence
+in a later message cannot bring the old keys back.
+
+[Check a statement](authority.mjs) against the newest records the reader
+has. A working key needs a delegation for the right purpose. A revocation
+the reader has already seen still counts if the sender leaves it out.
+For example, a service desk can ask a question until its grant expires or
+is revoked. It cannot keep asking by sending only the original grant.
+
+The exercises cover 60 histories, 71 statements and 19 signed listings.
+Each starts with fresh state and the supplied history. The reader returns
+one decision per case. A real verifier must also keep the evidence and
+its highest verified sequence across restarts. The live caller continues
+to require the directly signed records described below.
 
 ## Check who agreed to a change
 
