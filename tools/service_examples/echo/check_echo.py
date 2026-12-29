@@ -99,9 +99,9 @@ class EchoTest(unittest.TestCase):
             password = secrets.token_urlsafe()
             provider = None
 
-            def call(port, service="echo", text=MESSAGE, credit=paid):
+            def call(port, service="echo", text=MESSAGE, credit=paid, action="exchange"):
                 rail = "test-credit" if credit else "none"
-                return subprocess.run(["node", CALLER, store, str(port), provider, service, text, mode, rail],
+                return subprocess.run(["node", CALLER, store, str(port), provider, service, text, mode, rail, action],
                                       text=True, capture_output=True, timeout=150)
 
             for turn, loss in enumerate((*drops, None)):
@@ -117,6 +117,12 @@ class EchoTest(unittest.TestCase):
                         if not turn:
                             provider = issuer
                         self.assertEqual(provider, issuer)
+                        if turn:
+                            pending = (store / "pending").read_bytes()
+                            page = call(port, action="inspect")
+                            self.assertEqual(page.returncode, 0, page.stderr)
+                            self.assertTrue((store / "pending").read_bytes() == pending)
+                            self.assertFalse((store / "result").exists())
                         reply = call(port)
                         if amount == ABOVE_LIMIT:
                             self.assertEqual(reply.returncode, 1)
@@ -143,6 +149,11 @@ class EchoTest(unittest.TestCase):
                             continue
                         self.assertEqual(reply.returncode, 0, reply.stderr)
                         report = json.loads(reply.stdout)
+                        if turn:
+                            self.assertEqual(json.loads(page.stdout), {
+                                "operation": report["operation"], "acceptance": report["acceptance"],
+                                "state": "ready", "still_chargeable": "0",
+                            })
                         self.assertEqual(report["from"], "lookup" if turn else "accept")
                         self.assertEqual(report["amount"], "40" if paid else "0")
                         self.assertEqual(report["charged"], str(charged))
@@ -177,7 +188,7 @@ class EchoTest(unittest.TestCase):
                 self.assertFalse(wrong.stdout)
                 path.write_bytes(original)
             requests = (folder / "requests").read_text().splitlines()
-            self.assertEqual(requests, ["manifest", "quote", "accept"] + ["lookup"] * len(drops))
+            self.assertEqual(requests, ["manifest", "quote", "accept"] + ["open-operations", "lookup"] * len(drops))
             decisions = [json.loads(row) for row in (folder / "decisions").read_text().splitlines()]
             self.assertEqual(len(decisions), 1 + len(drops))
             self.assertEqual(len({view.pop("nonce") for view in decisions[1:]}), len(drops))
