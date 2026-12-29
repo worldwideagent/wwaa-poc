@@ -33,17 +33,26 @@ def select(results, topic, service):
     return winner
 
 
-def bind(buyer, record, routes):
-    """Local routes only. Verify the seller, manifest and action before asking for a quote."""
+def invitation(record):
+    """Turn a verified search result into local constraints for a new purchase."""
     if record["withdrawn"] or record["availability"] != "open" or record["kind"] != "action":
         raise Unavailable("This offer is no longer open")
     seller = record["issuer"]
-    if seller not in routes or seller not in record["nodes"] or buyer.add_provider(routes[seller]) != seller:
+    if seller not in record["nodes"] or not record["manifest"]:
+        raise Unavailable("Need the seller and a specific manifest")
+    return {"provider": seller, "service": record["listing_id"], "manifest": record["manifest"]}
+
+
+def bind(buyer, record, routes):
+    """Local routes only. Verify the seller, manifest and action before asking for a quote."""
+    expected = invitation(record)
+    seller = expected["provider"]
+    if seller not in routes or buyer.add_provider(routes[seller]) != seller:
         raise Unavailable("The route does not lead to this seller")
     manifest = next((m for m in buyer.providers() if m["issuer"] == seller), None)
-    if not manifest or digest(manifest) != record["manifest"]:
+    if not manifest or digest(manifest) != expected["manifest"]:
         raise Unavailable("The seller's manifest changed")
-    if not any(s["service_id"] == record["listing_id"] and s["kind"] == "action"
+    if not any(s["service_id"] == expected["service"] and s["kind"] == "action"
                for s in manifest["services"]):
         raise Unavailable("Missing action in the seller's manifest")
     return seller
@@ -66,11 +75,14 @@ class Directories:
                                manifest=digest(seller.desk.manifest()))
             return owner.write_pack([live])
 
-    def discover(self, seller, buyer, offer, service):
+    def publish(self, seller, offer, service):
         self.original = self.announce(seller, offer, service)
         for holder, _ in self.pairs:
             ingest(holder, self.original, seller.identity)
-        selected = self._current()
+        return self._current()
+
+    def discover(self, seller, buyer, offer, service):
+        selected = self.publish(seller, offer, service)
         return bind(buyer, selected, {seller.identity: self.net.locator(seller)})
 
     def withdraw(self, seller):

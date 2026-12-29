@@ -43,7 +43,7 @@ These checks ran on Node.js 26.3.0 with the key types listed in the
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/booking-spec
-git -C run/booking-spec checkout --detach 2311ff86bbf373c7d4a3681e9072bacc8eca49d0
+git -C run/booking-spec checkout --detach 50cf543055c27f22237dd4097bb6055cbdfb2718
 export WWAP_STANDARD="$PWD/run/booking-spec/standard"
 node --test tools/service_examples/actions/check_buyer.mjs
 .venv/wwap/bin/python -B tools/service_examples/actions/check_buyer.py -v
@@ -80,6 +80,36 @@ outside this example.
 
 Use temporary test directories only. A pending purchase includes a local
 test key and has no backup.
+
+## Book from a directory listing
+
+After the setup above, try all four apps with private directories and a
+seller on loopback HTTPS.
+
+```sh
+.venv/wwap/bin/python -B tools/service_examples/actions/check_discovery.py -v
+```
+
+1. The Python [directory readers](discovery.py) verify the listings and
+   choose the latest revision. An open action supplies three local order
+   fields, `provider`, `service` and `manifest`. The last is the digest of
+   the signed manifest. The buyer chooses its own request and limit. The
+   test driver supplies the local port and trust root separately.
+2. The seller changes address. The JavaScript buyer checks the new signed
+   manifest against the old listing and stops before asking for a quote.
+   With a new listing it can book. The worker and seller exit before the
+   buyer gets its reply.
+3. The seller reconciles the reservation and withdraws the listing. One
+   directory still shows the older offer. The withdrawal wins, so the
+   search cannot start a new purchase. It does not cancel the booking.
+4. The buyer keeps the original manifest digest with its saved purchase.
+   Replacing or removing it stops recovery before any network call. With
+   the original order, the buyer makes one lookup, verifies the receipt and
+   checks it again offline.
+
+A direct invitation can omit `manifest`. This extra check is a local
+choice. The JavaScript buyer checks Core records, and relies on the Python
+readers for Mesh. A directory cannot promise that stock is still available.
 
 ## Check a later payment
 

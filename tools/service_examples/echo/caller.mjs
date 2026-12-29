@@ -48,6 +48,7 @@ async function exchange({ dir, port, name, service, text, mode, rail, action = '
     send({ host: '127.0.0.1', port: Number(port), ca: readFileSync(join(parent?.dir ?? dir, 'ca.pem')) }, op, request);
   const invitation = [name, service, text];
   if (policy) invitation.push(policy.maximum.toString());
+  if (policy?.manifest !== undefined) invitation.push(policy.manifest);
   const resume = existsSync(path('pending'));
   assert(action !== 'inspect' || resume, 'no saved purchase to inspect');
   const done = existsSync(path('result'));

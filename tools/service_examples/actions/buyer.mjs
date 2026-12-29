@@ -15,7 +15,12 @@ const conditional = 'subject-to-availability/1';
 
 export function reservation(order) {
   const { provider, service, request, maximum } = order;
-  assert.deepEqual(Object.keys(order).sort(), ['allowConditional', 'maximum', 'provider', 'request', 'service']);
+  const expected = ['allowConditional', 'maximum', 'provider', 'request', 'service'];
+  if (Object.hasOwn(order, 'manifest')) {
+    assert.match(order.manifest, /^shake256-512:[a-f0-9]{128}$/);
+    expected.push('manifest');
+  }
+  assert.deepEqual(Object.keys(order).sort(), expected.sort());
   assert.equal(order.allowConditional, true, 'capacity is checked at acceptance');
   assert(initial.has(service));
   assert(request && typeof request === 'object' && !Array.isArray(request));
@@ -28,6 +33,7 @@ export function reservation(order) {
     rail: 'test-credit',
     policy: {
       kind: 'action',
+      manifest: order.manifest,
       types: ['application/json'],
       maximum: BigInt(maximum),
       quoteExtensions: [conditional],

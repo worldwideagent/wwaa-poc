@@ -13,6 +13,16 @@ const order = {
   allowConditional: true,
 };
 
+test('a direct order can omit the manifest, a listing names an exact one', () => {
+  const manifest = 'shake256-512:' + 'b'.repeat(128);
+  assert.equal(reservation(order).policy.manifest, undefined);
+  assert.equal(reservation({ ...order, manifest }).policy.manifest, manifest);
+  for (const bad of [undefined, null, '', 1, [manifest], manifest.slice(1), manifest.toUpperCase()]) {
+    assert.throws(() => reservation({ ...order, manifest: bad }));
+  }
+  assert.throws(() => reservation({ ...order, manifest, url: 'unlisted' }));
+});
+
 test('customer actions name the saved booking and cannot perform a seller step', () => {
   const booking = 'a'.repeat(24);
   const choose = (service, fields) => decision(service, { booking }, { booking, ...fields });

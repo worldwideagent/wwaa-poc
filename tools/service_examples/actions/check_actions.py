@@ -573,6 +573,7 @@ class SignedActions(unittest.TestCase):
             ({}, live),
             ({seller.identity: self.net.locator(other)}, live),
             (routes, dict(live, nodes=[other.identity])),
+            (routes, dict(live, manifest=None)),
             (routes, dict(live, manifest=digest(other.desk.manifest()))),
             (routes, dict(live, listing_id="reserve-stay")),
             (routes, dict(live, listing_id="status-ride")),
