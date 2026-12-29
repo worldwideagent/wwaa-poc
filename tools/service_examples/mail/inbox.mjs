@@ -1,11 +1,10 @@
 // One trusted office and one expected publisher. One public inline frame at a time.
 import assert from 'node:assert/strict';
-import { bytes, digest, encode, hash, id, now, raw, signRecord, unframe } from '../echo/bytes.mjs';
-import { Peer, evidenceOf, shape } from '../echo/exchange.mjs';
+import { bytes, digest, id, now, raw, signRecord, unframe } from '../echo/bytes.mjs';
+import { evidenceOf, shape } from '../echo/exchange.mjs';
 import { instant, periodError } from '../echo/offer.mjs';
-import { standard } from '../echo/standard.mjs';
+import { checkPage, region, schemas, verify } from '../mesh.mjs';
 
-const schemas = standard('schemas/mesh.schema.json').$defs;
 const hex = (name) => name.split(':')[1];
 const signed = (owner, fields) => signRecord(owner.privateKey, owner.identity.keys[0], fields);
 const maxBytes = 1048576;
@@ -13,36 +12,21 @@ const maxBytes = 1048576;
 export function question(owner, { mesh, office }, room = maxBytes) {
   assert(Number.isInteger(room) && room >= 0 && room <= maxBytes);
   const issuer = digest(owner.identity);
-  // MSH-002, MSH-003. The complete destination key, with no prefix truncation.
-  const region = hex(hash(Buffer.from('wwap.key/1\0to\0' + issuer, 'ascii'))) + '/512';
   return {
     record: signed(owner, {
-      type: 'wwap.find', version: 1, issuer, audience: office, mesh, region, types: ['wwap.parcel'],
+      type: 'wwap.find', version: 1, issuer, audience: office, mesh,
+      region: region('to', issuer), types: ['wwap.parcel'],
       after: null, limit: 1, bytes: room, wait: 0, sign: true, nonce: id(), issued_at: now(),
     }),
     evidence: evidenceOf(owner.identity),
   };
 }
 
-function verify(issuer, evidence, record, type, purpose, at) {
-  const peer = new Peer(issuer, schemas);
-  peer.learn(evidence);
-  peer.verify(record, type, purpose, at);
-}
-
 // MSH-019 and MSH-022. A signed list binds the names. The attached bytes need their own checks.
 function listed(asked, reply, checked) {
-  const { record: found, evidence, with: attached } = reply;
-  assert.deepEqual(Object.keys(reply).sort(), ['evidence', 'record', 'with']);
-  verify(asked.audience, evidence, found, 'found', 'mesh', checked);
-  assert.equal(found.query, digest(asked));
-  assert(Math.abs(instant(checked) - instant(found.as_of)) <= 300000);
+  const { record: found, with: attached } = reply;
+  checkPage(asked, reply, asked.audience, checked);
   assert(!found.covers || found.region === '/0', 'only a full-space office in this example');
-  const suffix = hex(raw(encode([asked.mesh, asked.region, asked.types, null]))).slice(0, 16);
-  assert.match(found.next, /^[A-Za-z0-9_-]{1,32}\.(0|[1-9][0-9]*)\.[0-9a-f]{16}$/);
-  assert.equal(found.next.split('.')[2], suffix);
-  assert(Array.isArray(found.items) && found.items.length <= 1);
-  assert(Array.isArray(attached));
   if (!found.items.length) {
     assert.deepEqual(attached, []);
     assert.equal(found.more, false);
@@ -81,9 +65,7 @@ export function read(asked, reply, publisher, checked) {
   assert.equal(reply.with.length, 1);
   const [parcel] = reply.with;
   shape(parcel, 'parcel', [], schemas);
-  const name = digest(parcel);
-  assert.equal(item.name, name);
-  assert.equal(item.size, String(encode(parcel).length));
+  const { name } = item;
   assert.equal(parcel.to, asked.issuer);
   assert.equal(parcel.file, null);
   assert.equal(parcel.seal, null);

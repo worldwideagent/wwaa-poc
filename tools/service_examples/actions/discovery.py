@@ -85,7 +85,7 @@ class Directories:
         selected = self.publish(seller, offer, service)
         return bind(buyer, selected, {seller.identity: self.net.locator(seller)})
 
-    def withdraw(self, seller):
+    def withdraw(self, seller, *, after_one=None):
         # Reserve no more stock. Existing buyers still have the original signed operation.
         with MeshNode(seller, mesh=self.mesh) as owner:
             gone = owner.withdraw(self.service)
@@ -98,6 +98,8 @@ class Directories:
         latest = self._current()
         if not latest["withdrawn"] or digest(latest) != digest(gone):
             raise RuntimeError("The stale offer outlived its withdrawal")
+        if after_one is not None:
+            after_one(latest)
         ingest(first, pack, seller.identity)
         replay = first.read_pack(self.original)
         if replay.issuer != seller.identity or replay.kept or [code for _, code in replay.refused] != ["NOT_CURRENT"]:
@@ -117,13 +119,15 @@ def ingest(holder, pack, seller):
 def directories(net):
     mesh = b64(secrets.token_bytes(16))
     with ExitStack() as stack:
-        def node(name):
-            return stack.enter_context(MeshNode(net.agent(name, purposes=("ask", "mesh")),
-                                                mesh=mesh))
+        def node(name, *extra):
+            account = net.agent(name, purposes=("ask", "mesh", *extra))
+            return stack.enter_context(MeshNode(account, mesh=mesh))
 
         pairs = []
         for name in ("one", "two"):
-            holder = node("directory-" + name)
+            holder = node("directory-" + name, "offer")
+            holder.offer("policy", topics=["/lab/policy"], title="Directory policy",
+                         summary="No discretionary refusals. No refusal lists.")
             with socket.socket() as sock:
                 sock.bind((HOST, 0))
                 port = sock.getsockname()[1]

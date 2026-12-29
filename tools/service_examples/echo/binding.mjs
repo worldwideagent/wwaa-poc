@@ -29,6 +29,31 @@ export function binding(mode) {
   };
 }
 
+export class Busy extends Error {
+  constructor(seconds) {
+    super('BUSY');
+    this.seconds = seconds;
+  }
+}
+
+export function webReader(op, status, type) {
+  // WIR-046. Only a find may ask this example to wait. HTTP status alone is insufficient.
+  if (op === 'find' && (status === 429 || status === 503) && type === 'application/problem+json') {
+    return bytes => {
+      const problem = readObject(bytes);
+      const seconds = problem.retry_after_seconds;
+      assert.equal(problem.code, 'BUSY');
+      assert.equal(problem.status, status);
+      for (const text of [problem.type, problem.title]) assert(typeof text === 'string' && text.length <= 2048);
+      assert(Number.isSafeInteger(seconds) && seconds >= 0 && seconds <= 31536000);
+      throw new Busy(seconds);
+    };
+  }
+  assert.equal(status, 200, op);
+  assert.equal(type, 'application/json');
+  return readObject;
+}
+
 async function web(address, op, body) {
   const headers = body ? { 'Content-Type': 'application/json', 'Content-Length': body.length } : {};
   const res = await new Promise((resolve, reject) => {
@@ -42,8 +67,8 @@ async function web(address, op, body) {
   });
   try {
     // Only a completed call. No redirects or asynchronous delivery in this example.
-    assert.equal(res.statusCode, 200, op);
-    assert.equal(res.headers['content-type']?.split(';')[0].trim().toLowerCase(), 'application/json');
+    const type = res.headers['content-type']?.split(';')[0].trim().toLowerCase();
+    const read = webReader(op, res.statusCode, type);
     const chunks = [];
     let size = 0;
     for await (const chunk of res) {
@@ -51,7 +76,7 @@ async function web(address, op, body) {
       assert(size <= 4194304);
       chunks.push(chunk);
     }
-    return readObject(Buffer.concat(chunks));
+    return read(Buffer.concat(chunks));
   } finally {
     res.destroy();
   }

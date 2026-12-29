@@ -1,6 +1,7 @@
 """Book the exact offer selected by two directories. Recover after it disappears."""
 import json
 import secrets
+import subprocess
 import threading
 import unittest
 from pathlib import Path
@@ -47,9 +48,40 @@ class Discovery(unittest.TestCase):
             service = "reserve-" + offer.service
             choices = {"request": offer.request, "maximum": offer.units, "allowConditional": True}
 
+            def directory(holder, reader):
+                node = holder.agent.identity
+                record = reader.find_node(node)
+                self.assertIn("directory", record["roles"])
+                listings = reader.look_up("id", node, ["wwap.listing"])
+                self.assertTrue(listings.report.answers)
+                self.assertFalse(listings.incomplete or listings.contradictions)
+                policy, = [p for p in listings.records if p["issuer"] == node and p["listing_id"] == "policy"]
+                self.assertEqual(policy["summary"], "No discretionary refusals. No refusal lists.")
+                place = next(p for p in record["at"] if p["binding"] == "https" and p["pins"])
+                return dict(node=node, address=place["address"], pins=place["pins"])
+
+            peers = [directory(*pair) for pair in directories.pairs]
+
+            def ask():
+                invite = dict(directories=peers, mesh=directories.mesh, topic="/demo/" + offer.service,
+                              service=service, provider=seller.identity)
+                result = subprocess.run(
+                    ["node", str(Path(__file__).with_name("directory.mjs")), str(root)], input=json.dumps(invite),
+                    capture_output=True, text=True, timeout=90, check=False,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stderr.count("TLSv1.3"), 2)
+                return json.loads(result.stdout)
+
             def select():
                 record = directories.publish(seller, offer, service)
-                return {**discovery.invitation(record), **choices}
+                found = ask()
+                self.assertEqual(found, {"listing": digest(record), "order": discovery.invitation(record)})
+                return {**found["order"], **choices}
+
+            def check_withdrawal(record):
+                self.assertEqual(ask(), {"listing": digest(record), "withdrawn": True})
+                self.assertEqual(json.loads((root / "listing-mark").read_bytes()), {"records": [record]})
 
             roles = ("mesh", "offer", "serve", "record-payment")
             with Agent.create(store, "seller", passphrase=password, purposes=roles) as seller:
@@ -85,9 +117,11 @@ class Discovery(unittest.TestCase):
                 # Restore the handler for the committed action without advertising it again.
                 offer_services(seller, path, offer)
                 self.assertEqual(reconcile(path, seller, sale, offer.request).state, "ready")
-                directories.withdraw(seller)
+                directories.withdraw(seller, after_one=check_withdrawal)
+                latest = directories._current()
+                check_withdrawal(latest)
                 with self.assertRaises(discovery.Unavailable):
-                    discovery.invitation(directories._current())
+                    discovery.invitation(latest)
                 # The original purchase can still be checked after the withdrawal.
                 reopened = Observed(seller)
                 direct = {k: v for k, v in order.items() if k != "manifest"}
