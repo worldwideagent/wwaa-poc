@@ -21,9 +21,10 @@ standard's export and scoring commands. This part needs no WWAP SDK.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
-git -C run/echo-spec checkout --detach 50cf543055c27f22237dd4097bb6055cbdfb2718
+git -C run/echo-spec checkout --detach 79d28c7cb31ecad77d957119f95ec3a18a248fc5
 export WWAP_STANDARD="$PWD/run/echo-spec/standard"
-set -- core/encoding core/digests core/signatures core/frames core/bodies core/agreements core/reaches \
+set -- core/encoding core/digests core/signatures core/frames core/bodies core/forms \
+  core/agreements core/reaches \
   core/requests core/quotes core/replies core/set-aside core/lists core/balances core/conversions
 python3 "$WWAP_STANDARD/conformance.py" export "$@" > run/echo-input.json
 node tools/service_examples/echo/score.mjs < run/echo-input.json > run/echo-output.json
@@ -31,22 +32,39 @@ python3 "$WWAP_STANDARD/conformance.py" score "$@" < run/echo-output.json
 node --test tools/service_examples/echo/check_price.mjs tools/service_examples/echo/check_balance.mjs \
   tools/service_examples/echo/check_lists.mjs tools/service_examples/echo/check_returns.mjs \
   tools/service_examples/echo/check_bodies.mjs tools/service_examples/echo/check_offer.mjs \
-  tools/service_examples/echo/check_extension.mjs
+  tools/service_examples/echo/check_extension.mjs tools/service_examples/echo/check_forms.mjs
 ```
 
-Expect 386 passes across the fourteen groups. [The reader](score.mjs)
+Expect 552 passes across the fifteen groups. [The reader](score.mjs)
 uses [the byte operations](bytes.mjs) used for the live call. The live
 buyer reads the frame operation registry and Core record schema. The
 offline body checks also read the body schema and error registry.
+The form checks add the bindings, extensions and signature suite registries.
 The offer checks read the service kinds, uses, rails, refund rules and payee roles.
 An unavailable signature algorithm stops the
 run. A failed signature check returns a boolean. The separate price tests
 cover the spending limit, payees, receipt links and remaining holds.
 
+## Check the form of one record
+
+The [message reader](bodies.mjs) and the [record reader](forms.mjs)
+share a small [schema reader](shape.mjs). They answer different questions.
+For example, a lookup message needs a record and its evidence. If the
+record inside is a close, the message can pass while the record gives
+`BINDING_MISMATCH`. A record type the reader does not implement gives
+`UNSUPPORTED_RECORD`.
+
+The 166 `core/forms` cases start with decoded objects. The reader checks
+fields, ordering, sizes, extension declarations and the spelling of
+signature values. It expands the size example before counting bytes.
+The signatures in this exercise are placeholders. A pass says nothing
+about who signed, what they may do or whether a record is current.
+The live buyer never takes a form result as permission to spend.
+
 ## Check who agreed to a change
 
 The [extension checks](extension.mjs) separate two questions in
-[WIR-005](https://github.com/worldwideagent/wwaa-spec/blob/50cf543055c27f22237dd4097bb6055cbdfb2718/standard/core.md#32-extensions).
+[WIR-005](https://github.com/worldwideagent/wwaa-spec/blob/79d28c7cb31ecad77d957119f95ec3a18a248fc5/standard/core.md#32-extensions).
 
 - Where does the change apply? A receipt can fall under the extension
   because it names this purchase. A list of open operations cannot,

@@ -10,14 +10,14 @@ const offers = (list, pair) => list.some(
 );
 const includes = (list, names) => names.every((name) => list.includes(name));
 const duplicate = (items) => new Set(items).size !== items.length;
-const ordered = (names) => names.every(
+export const ordered = (names) => names.every(
   (name, i) => !i || Buffer.compare(Buffer.from(names[i - 1]), Buffer.from(name)) < 0
 );
-const profiles = (names) => ordered(names) && names.every((p) => /\/[1-9][0-9]*$/.test(p));
+export const profiles = (names) => ordered(names) && names.every((p) => /\/[1-9][0-9]*$/.test(p));
 
 // Only the offline exercises use the additional registries.
 const registries = new Map();
-function names(registry) {
+export function names(registry) {
   if (!registries.has(registry)) {
     const rows = standard('registries/' + registry + '.json').entries;
     registries.set(registry, new Map(rows.map((r) => [r.name, r])));
