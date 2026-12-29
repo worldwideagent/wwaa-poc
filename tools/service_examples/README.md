@@ -14,6 +14,8 @@ The same search works for four kinds of service. The names and previews are loca
 For a purchase after discovery, try the [four booking and recovery examples](actions/README.md). Use a known seller or add `--mesh` to check two temporary directories. The booking examples use a separately installed draft SDK.
 
 For a caller in another language, try [a free echo in JavaScript](echo/README.md).
+You can also [buy a reservation from JavaScript](actions/README.md#book-from-javascript)
+and recover it after both the worker and the Python seller exit.
 The caller uses only Node.js and public files from the Core draft. The Python
 SDK plays the seller in the live exchange.
 

@@ -7,6 +7,11 @@ Python seller can disappear after it executes the request, before the
 answer reaches the caller. The caller reopens its files and asks what
 happened, even when the seller has stopped offering echoes.
 
+The [reservation buyer](../actions/README.md#book-from-javascript) uses
+the same exchange and saved acceptance with a separate policy for JSON
+actions. Each reservation has its own price limit. The echo command keeps
+its original 0.40 test credit limit.
+
 ## Check the bytes first
 
 Run these commands from the root of the proof-of-concept repository.

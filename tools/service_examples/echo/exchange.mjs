@@ -1,21 +1,27 @@
-// One echo and one initial identity. No change or revocation.
+// One purchase and one initial identity. No change or revocation.
 import assert from 'node:assert/strict';
 import { standard } from './standard.mjs';
 import { check, digest, id, now, raw, bytes, signRecord } from './bytes.mjs';
 import { checkPrice, checkReceipt } from './price.mjs';
 import { comparePage } from './lists.mjs';
 const definitions = standard('schemas/core.schema.json').$defs;
-const allowed = ['text/plain; charset=utf-8', 'text/plain'];
+const echo = {
+  types: ['text/plain; charset=utf-8', 'text/plain'],
+  result(content, input) {
+    assert(content.equals(input), 'echo differs');
+    return { text: content.toString('utf8') };
+  },
+};
 const exact = (got, want) => assert.deepStrictEqual(Object.keys(got).sort(), [...want].sort());
 const empty = (x) => assert.deepEqual(x, []);
 const type = (name) => 'wwap.' + name;
-function shape(r, name) {
+function shape(r, name, critical = []) {
   const schema = definitions[type(name)];
   assert.equal(r.type, type(name));
   assert.equal(r.version, 1);
   for (const k of schema.required) assert(Object.hasOwn(r, k), name + ' missing ' + k);
   for (const k of Object.keys(r)) assert(Object.hasOwn(schema.properties, k), name + ' unknown ' + k);
-  if (name !== 'answer') empty(r.critical_extensions ?? []); // checkReceipt handles charge/1.
+  if (name !== 'answer') assert.deepEqual(r.critical_extensions ?? [], critical); // checkReceipt handles charge/1.
 }
 const instant = (s) => assert.equal(new Date(s).toISOString().replace('.000Z', 'Z'), s);
 function period(start, end, at, days = 90) {
@@ -30,12 +36,13 @@ export const who = (r) => digest(r);
 export const evidenceOf = (r) => ({ identity_records: [r], revocations: [], delegations: [] });
 
 // One configured provider name. We only accept its first record and direct grants.
-export class Echo {
-  constructor(owner, provider, service, input, rail = 'none') {
+export class Buyer {
+  constructor(owner, provider, service, input, rail = 'none', policy = echo) {
     this.owner = owner;
     this.provider = provider;
     this.service = service;
     this.input = input;
+    this.policy = policy;
     this.rail = rail;
     this.caller = who(owner.identity);
     this.grants = new Map();
@@ -65,8 +72,8 @@ export class Echo {
       this.grants.set(digest(grant), grant);
     }
   }
-  verify(r, name, purpose, at) {
-    shape(r, name);
+  verify(r, name, purpose, at, critical) {
+    shape(r, name, critical);
     assert.equal(r.issuer, this.provider);
     const kid = r.signatures[0].key_id;
     let key = this.root;
@@ -91,8 +98,9 @@ export class Echo {
     const offers = m.services.filter((s) => s.service_id === this.service);
     assert.equal(offers.length, 1);
     const [s] = offers;
-    this.media = allowed.find((m) => s.input_types.includes(m) && s.output_types.includes(m));
-    assert(s.rights.includes('read') && this.media, 'no compatible echo');
+    if (this.policy.kind) assert.equal(s.kind, this.policy.kind);
+    this.media = this.policy.types.find((m) => s.input_types.includes(m) && s.output_types.includes(m));
+    assert(s.rights.includes('read') && this.media, 'no compatible service');
     assert(m.payment.some((p) => p.rail === this.rail && p.record_keeper === this.provider));
   }
   signed(name, fields) {
@@ -140,12 +148,13 @@ export class Echo {
     exact(reply, ['record', 'evidence', 'with', 'objects']);
     this.learn(reply.evidence);
     const q = reply.record;
-    this.verify(q, 'quote', 'offer', at);
+    this.verify(q, 'quote', 'offer', at, this.policy.quoteExtensions);
     period(q.issued_at, q.expires_at, at);
     assert.equal(q.caller, this.caller);
     assert.equal(q.request_digest, digest(request.record));
     assert.equal(q.service_id, this.service);
-    checkPrice(q, this.provider, this.assets, this.rail);
+    checkPrice(q, this.provider, this.assets, this.rail, this.policy.maximum);
+    this.policy.checkQuote?.(q);
     empty(q.selected_profiles);
     empty(q.terms.documents);
     empty(reply.with);
@@ -259,7 +268,6 @@ export class Echo {
     const content = bytes(reply.content);
     assert(content.length <= 2097152);
     assert.deepEqual(info(content, this.media), r.content);
-    assert(content.equals(this.input), 'echo differs');
     return {
       operation: o.operation_key,
       quote: a.quote_digest,
@@ -270,7 +278,10 @@ export class Echo {
       charged: receipt?.charged.amount ?? '0',
       receipt: o.receipt_digest,
       receipt_revision: receipt?.revision ?? null,
-      text: content.toString('utf8'),
+      ...this.policy.result(content, this.input),
     };
   }
 }
+
+// Keep the original example import and its default text policy.
+export { Buyer as Echo };
