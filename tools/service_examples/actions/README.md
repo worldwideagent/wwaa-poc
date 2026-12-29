@@ -18,7 +18,7 @@ From the proof-of-concept repository root use Python 3.11 or later with SQLite 3
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa.git run/wwap-sdk
-git -C run/wwap-sdk checkout --detach ae54d74d47ae13a7381a5b53254fbf65c50124da
+git -C run/wwap-sdk checkout --detach 325225449be96d1e8d3064d150016fe9eaac2210
 python3 -m venv .venv/wwap
 .venv/wwap/bin/python -m pip install ./run/wwap-sdk/wwaa
 .venv/wwap/bin/python -I run/wwap-sdk/scripts/check_installed_draft.py
@@ -108,6 +108,29 @@ only want to check payment.
 The check compares the result with the inventory decision saved before
 the restart. It also checks the keeper’s balances, the buyer’s budget,
 and that a second recovery leaves just one acceptance and one reservation.
+
+## Recover four purchases on a new computer
+
+```sh
+.venv/wwap/bin/python -B tools/service_examples/actions/check_actions.py -v LostBuyer
+```
+
+One buyer starts with 20.00 test credits. A ride costs 3.25, a stay 5.00,
+a lamp 2.40 and a job 6.00. The last seller's reply goes missing. The
+original buyer shuts down and stays offline.
+
+The replacement starts with an empty store, an earlier key export and
+the owner's log. In this local example the latter two live in separate
+paths outside the buyer's folder. For a real move the owner would need
+them to survive loss of that computer (Core, WIR-032 and WIR-055).
+
+While the keeper is unreachable a new order raises `RecoverFirst`. Once
+the keeper answers, the buyer can read all four original results by
+operation key. The test compares each result with the seller's inventory
+and checks that 3.35 remains available with nothing on hold. Repeating
+an order still raises `StillOpen` because the original question was lost.
+The owner can inspect the old purchase before deciding whether to buy
+again. The new computer sends zero acceptances.
 
 ## Lose the HTTPS connection after the reservation
 

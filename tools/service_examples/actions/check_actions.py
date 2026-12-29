@@ -1,5 +1,6 @@
 """Run with the installed draft SDK, offline. All databases are temporary."""
 import json
+import secrets
 import sqlite3
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -18,8 +19,9 @@ from relocate import confirm_buyer, read_decision
 from replacement import accounts
 from replacement import exercise as replace_seller
 from shared import exercise as shared_budget
-from wwaa import LocalNetwork, OutcomeUnknown, StillWorking
-from wwaa.errors import NoReply, NotDelivered, QuoteExpired, Unreachable
+from shared import request
+from wwaa import Agent, FileOwnerLog, LocalNetwork, OutcomeUnknown, StillOpen, StillWorking
+from wwaa.errors import NoReply, NotDelivered, QuoteExpired, RecoverFirst, Unreachable
 from wwaa.mesh import MeshNode
 from wwaa.net.local import Crashed
 from wwaa.rails import Clearing
@@ -249,6 +251,71 @@ class LostReceipt(unittest.TestCase):
                 self.assertEqual(book.count_bookings(path, seller_id), 1)
                 self.assertFalse(book.available(path, seller_id, offer))
                 self.assertFalse(buyer.open_operations())
+
+
+class LostBuyer(unittest.TestCase):
+    def test_one_owner_finds_four_bookings_without_the_original_wallet(self):
+        with TemporaryDirectory() as folder, LocalNetwork() as net, net.agent("keeper") as bank:
+            home = Path(folder)
+            path = home / "inventory.db"
+            book.create(path)
+            password = secrets.token_urlsafe()
+            log = home / "owner"
+            buyer = net.agent("customer", passphrase=password, owner_log=FileOwnerLog(log), limit=credit(BUDGET))
+            buyer.keys.export(home / "export")
+            owner = buyer.identity
+            keeper = accounts(net, bank, buyer)
+            rail = Clearing(keeper.identity, net.locator("keeper"), ["test:credit"])
+            bookings = {}
+            for offer in (RIDE, ROOM, LAMP, TASK):
+                seller = net.agent(offer.service)
+                seller.desk.add_rail(rail)
+                offer_services(seller, path, offer)
+                if offer == TASK:
+                    net.drop_reply(sender="customer", to=offer.service, operation="accept")
+                    net.drop_reply(sender="customer", operation="lookup", times=10)
+                    with self.assertRaises(OutcomeUnknown) as lost:
+                        request(buyer, seller, offer)
+                    key = lost.exception.operation.operation_key
+                    net.heal()
+                else:
+                    key = request(buyer, seller, offer).operation.operation_key
+                bookings[key] = (seller, offer)
+            self.assertEqual(len(bookings), 4)
+            buyer.close()
+            net.stop("customer")
+            net.partition(["new"], ["keeper"])
+            with Agent.move_from_lost_host(
+                home / "new", "customer", home / "export", owner_log=FileOwnerLog(log), passphrase=password,
+                clock=net.clock_of("new"), transport=net.transport("new"), quick=True,
+            ) as restored:
+                self.assertEqual(restored.identity, owner)
+                self.assertEqual(restored.missing(), [keeper.identity])
+                with self.assertRaises(RecoverFirst):
+                    request(restored, net.locator(TASK.service), TASK)
+                net.heal()
+                self.assertFalse(restored.recover(wait=0).silent)
+                self.assertFalse(restored.missing())
+                restored.set_limit(credit(BUDGET), credit(BUDGET), passphrase=password)
+                self.assertEqual({p.operation_key for p in restored.history()}, set(bookings))
+                for key, (seller, offer) in bookings.items():
+                    result = restored.result(key)
+                    original = book.lookup(path, (seller.identity, owner, key), "reserve-" + offer.service, offer.request)
+                    self.assertEqual(json.loads(result.content), original)
+                    self.assertEqual(result.paid, credit(offer.units))
+                    self.assertEqual(book.count_bookings(path, seller.identity), 1)
+                    self.assertEqual(keeper.accounts.balance(seller.identity, "test:credit").free, result.paid)
+                    # The papers identify a purchase but do not restore the original question.
+                    with self.assertRaises(StillOpen):
+                        request(restored, seller, offer)
+                spent = sum(offer.units for _, offer in bookings.values())
+                account = keeper.accounts.balance(owner, "test:credit")
+                self.assertEqual((account.free, account.held), (credit(BUDGET - spent), credit(0)))
+                self.assertEqual(restored.wallet.spent["test:credit"], credit(spent))
+                self.assertEqual(restored.wallet.available["test:credit"], account.free)
+                self.assertFalse(restored.open_operations())
+                self.assertEqual(net.count("accept", sender="customer"), 4)
+                self.assertEqual(net.count("accept", sender="new"), 0)
 
 
 class SharedBudget(unittest.TestCase):
