@@ -278,7 +278,10 @@ an incomplete page gives no permission to buy again.
 
 ## Limits
 
-This is a single-operation test on a trusted temporary filesystem. It
+Each directory holds one operation on a trusted temporary filesystem.
+The [reservation buyer](../actions/README.md#recover-a-customer-decision)
+can use the original identity for a separate free customer action.
+The original purchase
 stores a disposable private key in an unencrypted file with mode 0600.
 There is no off-host backup. Use only local test sellers and synthetic data.
 The example accepts one initial identity key and direct working keys.

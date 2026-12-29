@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { digest, encode, first, id, now, signRecord } from '../echo/bytes.mjs';
 import { Buyer, evidenceOf } from '../echo/exchange.mjs';
-import { reservation } from './buyer.mjs';
+import { decision, reservation } from './buyer.mjs';
 
 const order = {
   provider: 'shake256-512:' + 'a'.repeat(128),
@@ -12,6 +12,36 @@ const order = {
   maximum: 325,
   allowConditional: true,
 };
+
+test('customer actions name the saved booking and cannot perform a seller step', () => {
+  const booking = 'a'.repeat(24);
+  const choose = (service, fields) => decision(service, { booking }, { booking, ...fields });
+  const change = choose('reserve-stay', { action: 'cancel' });
+  assert.equal(change.service, 'manage-stay');
+  assert.equal(change.policy.maximum, 0n);
+  assert.deepEqual(JSON.parse(change.text), { booking, action: 'cancel' });
+  const result = { booking, state: 'cancelled', proof: null };
+  assert.deepEqual(change.policy.result(encode(result)), { decision: result });
+  assert.throws(() => change.policy.result(encode({ ...result, state: 'reserved' })));
+  assert.throws(() => decision('reserve-stay', null, { booking, action: 'cancel' }));
+  assert.throws(() => choose('reserve-market', { action: 'ship' }));
+  assert.throws(() => choose('reserve-work', { action: 'grant-refund' }));
+  assert.throws(() => choose('reserve-ride', { action: 'cancel', booking: 'b'.repeat(24) }));
+  assert.throws(() => choose('reserve-ride', { action: 'cancel', proof: null }));
+});
+
+test('a work decision identifies the reviewed submission', () => {
+  const booking = 'b'.repeat(24);
+  const proof = '1'.repeat(64);
+  const choice = { booking, proof, action: 'approve' };
+  const choose = (change) => decision('reserve-work', { booking }, { ...choice, ...change });
+  const { policy } = choose({});
+  const result = { booking, proof, state: 'approved' };
+  assert.deepEqual(policy.result(encode(result)), { decision: result });
+  assert.throws(() => policy.result(encode({ ...result, proof: '2'.repeat(64) })));
+  assert.throws(() => choose({ proof: undefined }));
+  assert.throws(() => choose({ proof: 'approved' }));
+});
 
 test('only a signed refusal by the keeper for this exact purchase settles it without a receipt', () => {
   const owner = first('ml-dsa-65');

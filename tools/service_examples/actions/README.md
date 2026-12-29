@@ -103,6 +103,40 @@ checks both revisions, the link to the previous receipt when present,
 and the amounts across any gap. A conflicting signed correction stops
 this example and leaves both records for review.
 
+## Recover a customer decision
+
+Run the [decision tests](check_decision.py) with the setup above.
+
+```sh
+.venv/wwap/bin/python -B tools/service_examples/actions/check_decision.py -v
+```
+
+The same buyer now asks for a change to the booking. The seller records
+the decision and exits before sending its reply. After restart, neither
+service needs to be listed. The buyer looks up the free decision and
+checks the payment on the original purchase separately.
+
+| App | Customer asks to | What the seller does | Net test credits |
+| --- | --- | --- | ---: |
+| OpenRide | Cancel | Release the driver | 0.00 |
+| OpenStay | Cancel | Release all three nights | 0.00 |
+| OpenMarket | Return a shipped lamp | Restock the lamp | 0.00 |
+| OpenWork | Approve the submitted work | Keep the commission | 6.00 |
+| OpenWork | Dispute the submission | Grant a refund after the dispute | 0.00 |
+
+The test driver writes `choice.json` beside the original order and passes
+`manage` to the JavaScript buyer. A choice names the saved `booking`
+and a customer `action`. For work it also supplies `proof`, the lowercase
+SHA-256 digest in hexadecimal of the submission the customer reviewed.
+The seller checks the digest and the identity that owns the booking.
+
+This example permits one customer decision per purchase. It uses a new
+operation key, the same buyer key, and a price of zero. Its files go in
+`decision/` without another copy of the private key. Retrying with a
+different choice fails. Repeating the same choice reads the saved reply
+or asks about the pending decision. A dispute can be recorded before
+the seller agrees to a refund. Only a later receipt shows the return.
+
 ## Give one buyer a limit across four sellers
 
 Run [the shared budget example](shared.py) with a single buyer, four
