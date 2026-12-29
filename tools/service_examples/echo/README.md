@@ -16,22 +16,46 @@ standard's export and scoring commands. This part needs no WWAP SDK.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
-git -C run/echo-spec checkout --detach 53a7f9c51cd44e734a03d7cea39252ab6e31867e
+git -C run/echo-spec checkout --detach 337ce5d822e72aa125cb275c73ac3f108b82de7d
 export WWAP_STANDARD="$PWD/run/echo-spec/standard"
-set -- core/encoding core/digests core/signatures core/frames core/set-aside core/lists
+set -- core/encoding core/digests core/signatures core/frames core/set-aside core/lists core/balances
 python3 "$WWAP_STANDARD/conformance.py" export "$@" > run/echo-input.json
 node tools/service_examples/echo/score.mjs < run/echo-input.json > run/echo-output.json
 python3 "$WWAP_STANDARD/conformance.py" score "$@" < run/echo-output.json
 node --test tools/service_examples/echo/check_price.mjs tools/service_examples/echo/check_balance.mjs \
-  tools/service_examples/echo/check_lists.mjs
+  tools/service_examples/echo/check_lists.mjs tools/service_examples/echo/check_returns.mjs
 ```
 
-Expect 153 passes across the six groups. [The reader](score.mjs)
+Expect 179 passes across the seven groups. [The reader](score.mjs)
 uses [the byte operations](bytes.mjs) used for the live call. The only
 standard files the JavaScript modules read are the operation registry
 and the Core record schema. An unavailable signature algorithm stops the
 run. A failed signature check returns a boolean. The separate price tests
 cover the spending limit, payees, receipt links and remaining holds.
+
+## Account for an outside payment that is taken back
+
+The [balance exercise](returns.mjs) follows one owner and one asset
+under WIR-059. It takes checked, abbreviated records and keeps amounts
+in integer units. An outside payment can still be taken back after the
+keeper lets the owner spend it. Money still waiting for a different
+payment stays untouched.
+
+Suppose 2,000 units became available at noon. The owner spent 1,500.
+Later the keeper receives a return for 1,800.
+
+| Signed by the rail | Free now | Owner owes | Keeper loses |
+| --- | ---: | ---: | ---: |
+| One second before noon | 0 | 1,300 | 0 |
+| Exactly at noon | 500 | 0 | 1,800 |
+
+Here noon is the cutoff written on the original deposit. Its signed
+terms and the signed time of the return decide who bears the loss.
+The arrival time determines which funds are available to pay it.
+Receiving the same return again changes nothing. Only a `collect` step
+uses later funds for a debt. The exercise applies them in arrival order.
+
+This runs offline. It leaves purchases and seller receipts alone.
 
 ## Read the next page after a lost host
 
