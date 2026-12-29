@@ -154,6 +154,21 @@ compares all four results with inventory and checks each seller's balance.
 The buyer has 1.75 at the eastern keeper and 1.60 at the western keeper,
 with 3.35 available and nothing held across the two accounts.
 
+Add `--cancel` to either command to cancel the stay on the east side or
+the lamp order on the west side before losing the original buyer. The
+seller releases the room or lamp immediately. It returns the payment
+after the replacement has closed and the first side is out of reach.
+
+The buyer still has 3.35 available when the second side answers. Only
+the first keeper comes back. Its first reply is lost. The next lookup
+brings a new receipt for the original booking. A further lookup leaves
+the same amount available.
+
+| Cancellation | East | West | Available after receipt |
+| --- | ---: | ---: | ---: |
+| OpenStay | 6.75 | 1.60 | 8.35 |
+| OpenMarket | 1.75 | 4.00 | 5.75 |
+
 ## Lose the HTTPS connection after the reservation
 
 Run the reservation step alone with a real HTTPS listener on loopback.
