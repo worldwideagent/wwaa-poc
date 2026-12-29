@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { standard } from './standard.mjs';
 import { check, digest, id, now, raw, bytes, signRecord } from './bytes.mjs';
 import { checkPrice, checkReceipt } from './price.mjs';
+import { comparePage } from './lists.mjs';
 const definitions = standard('schemas/core.schema.json').$defs;
 const allowed = ['text/plain; charset=utf-8', 'text/plain'];
 const exact = (got, want) => assert.deepStrictEqual(Object.keys(got).sort(), [...want].sort());
@@ -16,8 +17,8 @@ function shape(r, name) {
   for (const k of Object.keys(r)) assert(Object.hasOwn(schema.properties, k), name + ' unknown ' + k);
   if (name !== 'answer') empty(r.critical_extensions ?? []); // checkReceipt handles charge/1.
 }
+const instant = (s) => assert.equal(new Date(s).toISOString().replace('.000Z', 'Z'), s);
 function period(start, end, at, days = 90) {
-  const instant = (s) => assert.equal(new Date(s).toISOString().replace('.000Z', 'Z'), s);
   instant(start);
   instant(end);
   instant(at);
@@ -180,6 +181,39 @@ export class Echo {
     assert.deepEqual(a.max_total, quote.price);
     assert.deepEqual(a.max_total, saved.max_total);
     return a;
+  }
+  open(a) {
+    // Start one second before the only purchase whose reply may be missing.
+    const since = new Date(Date.parse(a.issued_at) - 1000).toISOString().slice(0, 19) + 'Z';
+    const record = this.signed('open-operations', { since, after: null, nonce: id() });
+    return { record, evidence: evidenceOf(this.owner.identity) };
+  }
+  inspect(a, question, reply, at = now()) {
+    // A fresh buyer made exactly one purchase from a seller that keeps its own book.
+    exact(reply, ['record', 'with', 'evidence']);
+    this.learn(reply.evidence);
+    const page = reply.record;
+    this.verify(page, 'open-operations-list', 'serve', at);
+    instant(page.recorded_at);
+    empty(reply.with);
+    empty(page.other);
+    empty(page.revocations);
+    assert.equal(page.identity_sequence, this.owner.identity.sequence);
+    assert.equal(page.more, false);
+    assert.deepEqual(comparePage(question, page, this.owner.identity.sequence, []), {
+      change_applied: true, ask_after: null,
+    });
+    assert.deepEqual(page.operations, [{
+      operation_key: a.operation_key, acceptance_digest: digest(a), caller: this.caller,
+      provider: this.provider, record_keeper: this.provider, order_digest: null, delegation: null,
+      state: 'ready', still_chargeable: { ...a.max_total, amount: '0' },
+    }]);
+    // Only a subsequent lookup can establish the answer and any actual charge.
+    const row = page.operations[0];
+    return {
+      operation: row.operation_key, acceptance: row.acceptance_digest,
+      state: row.state, still_chargeable: row.still_chargeable.amount,
+    };
   }
   lookup(a) {
     const record = this.signed('lookup', {

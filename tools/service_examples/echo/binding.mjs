@@ -9,6 +9,7 @@ const paths = {
   quote: '/wwap/v1/quotes',
   accept: '/wwap/v1/consultations',
   lookup: '/wwap/v1/operations/lookup',
+  'open-operations': '/wwap/v1/operations/open',
 };
 
 export function binding(mode) {

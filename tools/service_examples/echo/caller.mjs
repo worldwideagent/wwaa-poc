@@ -16,8 +16,9 @@ import { first, decode, encode, bytes, id, now, check, digest } from './bytes.mj
 import { binding } from './binding.mjs';
 import { Echo } from './exchange.mjs';
 
-const [dir, port, name, service = 'echo', text = 'snow 雪 ☃', mode = 'frame-stream', rail = 'none'] =
+const [dir, port, name, service = 'echo', text = 'snow 雪 ☃', mode = 'frame-stream', rail = 'none', action = 'exchange'] =
   process.argv.slice(2);
+assert(['exchange', 'inspect'].includes(action), 'unknown test action');
 assert(/^shake256-512:[a-f0-9]{128}$/.test(name));
 assert(['none', 'test-credit'].includes(rail), 'unknown test payment');
 const path = (file) => join(dir, file);
@@ -42,6 +43,7 @@ const call = (op, request) =>
 
 async function run() {
   const resume = existsSync(path('pending'));
+  assert(action !== 'inspect' || resume, 'no saved purchase to inspect');
   const done = existsSync(path('result'));
   assert(!done || resume, 'missing signed purchase');
   const saved = resume ? decode(readFileSync(path('pending'))) : null;
@@ -56,6 +58,11 @@ async function run() {
   if (resume) {
     const prior = binding(saved.binding ?? 'frame-stream').acceptance(bytes(saved.sent));
     acceptance = buyer.restore(saved, prior);
+    if (action === 'inspect') {
+      const question = buyer.open(acceptance);
+      const page = await call('open-operations', pack('open-operations', question));
+      return buyer.inspect(acceptance, question.record, page);
+    }
     if (done) {
       const { reply, checked, op } = decode(readFileSync(path('result')));
       assert(['accept', 'lookup'].includes(op));

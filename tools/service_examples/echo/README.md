@@ -91,8 +91,9 @@ node --test tools/service_examples/echo/check_go.mjs
 ```
 
 The Go seller commits the answer, drops the HTTPS reply and reopens its
-journal. The buyer looks up the operation. The two sides compare the
-digests of the quote, acceptance, answer and content. The buyer can then
+journal. The buyer reads the signed list, then looks up the operation.
+The two sides compare the digests of the quote, acceptance, answer and
+content. The buyer can then
 read the result with the seller offline. This runs once for free and once
 for 0.40 test credits. In the paid run the buyer and seller also compare
 the digest of the signed receipt. The Go fixture charges in revision 1.
@@ -118,12 +119,12 @@ Node.js process. The first three scenarios use the frame stream throughout.
 | Lost replies | Requests after the first acceptance | Executions |
 | --- | --- | --- |
 | None | None | 1 |
-| Acceptance | One lookup | 1 |
-| Acceptance and the first lookup | Two lookups | 1 |
+| Acceptance | One list, then one lookup | 1 |
+| Acceptance and the first lookup | One list and one lookup after each loss | 1 |
 
 Two more scenarios switch [the binding](binding.mjs) after a lost reply.
 Accept over HTTPS and look up over a TLS frame stream, then try the
-opposite direction. Each run has one acceptance, one lookup and one
+opposite direction. Each run has one acceptance, one list, one lookup and one
 execution. The test supplies a trusted address for each connection.
 It compares the seller's record and content digests before each lost
 reply with the buyer's final result. Each lookup uses a fresh nonce.
@@ -161,7 +162,8 @@ so the check adds the amounts for each identity and role (WIR-036).
 2. Before sending, it saves the signed evidence, the exact acceptance
    frame or HTTPS body and the amount set aside. The seller records the execution.
 3. On a lost reply, the fixture restarts the seller without the echo
-   handler. The buyer uses the original operation key and acceptance
+   handler. A fresh process checks that the signed list names the
+   saved purchase. The buyer then uses the original operation key and acceptance
    digest for lookup. It checks the provider's records and returned
    content against the original purchase. A paid answer requires a signed
    receipt naming the answer for the agreed amount after any reduction,
@@ -190,6 +192,26 @@ bytes unchanged. For a lookup, return both original signed records in
 `with`. Keep the same directory, identity, service, text and payment
 method when retrying.
 Use `frame-stream` for a TLS stream. A completed result is read locally.
+
+## Inspect one saved purchase
+
+After a lost reply, ask the seller what it has recorded. Append the
+same payment method and `inspect`. For the free HTTPS example, run
+
+```sh
+node tools/service_examples/echo/caller.mjs "$DIR" "$PORT" "$IDENTITY" echo "snow 雪 ☃" https none inspect
+```
+
+This command requires the original `pending` file. It only sends
+`open-operations`. The test expects a complete, signed page with one
+ready purchase. Its operation key and acceptance digest must match
+the saved acceptance. The command leaves the files unchanged.
+
+Both a free echo and a fully paid echo can have `still_chargeable`
+equal to zero. This field tells how much more the seller could take.
+Repeat the original command without `inspect` to fetch the answer
+and check any actual charge against the receipt. A missing entry or
+an incomplete page gives no permission to buy again.
 
 ## Limits
 
