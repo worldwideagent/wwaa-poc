@@ -1,7 +1,13 @@
 import fs from 'node:fs';
+import { position } from './balance.mjs';
 import { bytes, encode, readObject, hash, raw, payload, keyId, unframe, good } from './bytes.mjs';
 const inputs = JSON.parse(fs.readFileSync(0));
 const read = {
+  'core/set-aside': (c) => {
+    const { records } = inputs['core/set-aside'];
+    const rows = c.evidence.map((name) => records[name]);
+    return position(records[c.quote], records[c.acceptance], rows).balance;
+  },
   'core/signatures': (c) => ({
     valid: good(c.suite, bytes(c.public_key), Buffer.from(c.message, 'hex'), bytes(c.signature)),
   }),
@@ -26,7 +32,8 @@ for (const [key, { cases }] of Object.entries(inputs)) {
   results[key] = Object.create(null);
   for (const c of cases) {
     // A missing algorithm or an execution error cannot establish that a signature is invalid.
-    if (key === 'core/signatures' || key === 'core/digests') results[key][c.id] = read[key](c);
+    if (key === 'core/signatures' || key === 'core/digests' || key === 'core/set-aside')
+      results[key][c.id] = read[key](c);
     else {
       try {
         results[key][c.id] = read[key](c);

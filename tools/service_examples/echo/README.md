@@ -16,21 +16,45 @@ standard's export and scoring commands. This part needs no WWAP SDK.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
-git -C run/echo-spec checkout --detach 3209304a97c8c4d0ea3d70eb78e7276d79597200
+git -C run/echo-spec checkout --detach 6a8b47d2c14c895be3274897a96b001b736b9349
 export WWAP_STANDARD="$PWD/run/echo-spec/standard"
-set -- core/encoding core/digests core/signatures core/frames
+set -- core/encoding core/digests core/signatures core/frames core/set-aside
 python3 "$WWAP_STANDARD/conformance.py" export "$@" > run/echo-input.json
 node tools/service_examples/echo/score.mjs < run/echo-input.json > run/echo-output.json
 python3 "$WWAP_STANDARD/conformance.py" score "$@" < run/echo-output.json
-node --test tools/service_examples/echo/check_price.mjs
+node --test tools/service_examples/echo/check_price.mjs tools/service_examples/echo/check_balance.mjs
 ```
 
-Expect 58 passes across these four groups. [The reader](score.mjs)
+Expect 119 passes across the five groups. [The reader](score.mjs)
 uses [the byte operations](bytes.mjs) used for the live call. The only
 standard files the JavaScript modules read are the operation registry
 and the Core record schema. An unavailable signature algorithm stops the
 run. A failed signature check returns a boolean. The separate price tests
 cover the spending limit, payees, receipt links and remaining holds.
+
+## Check what a single purchase leaves available
+
+The 61 `core/set-aside` inputs exercise [the balance calculation](balance.mjs).
+The exercise assumes that a caller has already checked the record formats,
+signatures and authority. It uses one quote and acceptance, with no Ledger
+proofs. It does not move money. The live echo still uses its own stricter
+[price and receipt checks](price.mjs).
+
+```js
+import { position } from './balance.mjs';
+
+const { balance, conflict } = position(quote, acceptance, evidence);
+console.log(balance.spent, balance.held, balance.free);
+if (conflict || balance.errors) console.warn('Keep these records and review the purchase');
+```
+
+Supply every operation, answer and receipt for that acceptance in
+`evidence`. Run it again when another record arrives. Amounts are decimal
+strings in the asset's smallest unit. A missing reply leaves the full
+limit on hold. A later signed answer can show that a receipt paid too much.
+If two receipt histories disagree, keep both and warn the user. The
+calculation uses the one that releases less, then the one showing more spent
+if the available amounts tie (WIR-041).
 
 ## Recover an answer from a Go seller
 
@@ -39,7 +63,7 @@ It builds the node project's test peer. There is no Python seller in this run.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-node.git run/echo-node
-git -C run/echo-node checkout --detach 6be6ca6047e86d5f4f28fc3ab153fd064977cdd1
+git -C run/echo-node checkout --detach 0f3352fe52c4beeb6379cff2ce09adb7826efb25
 export WWAA_CORE_PEER="$PWD/run/echo-seller.test"
 (cd run/echo-node && go test -c -o "$WWAA_CORE_PEER" ./internal/wwap)
 node --test tools/service_examples/echo/check_go.mjs
