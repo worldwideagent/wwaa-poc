@@ -30,6 +30,34 @@ python3 -m venv .venv/wwap
 
 Omit the app name for all four ordinary paths. Each result should show one booking, an initial `unknown` outcome, recovery by `lookup` and the net amount above. The pure Python signature implementation can take a few minutes.
 
+## Give one buyer a limit across four sellers
+
+Run [the shared budget example](shared.py) with a single buyer, four
+sellers, one independent record keeper and 11.65 test credits. The SDK's
+local transport keeps the parties in one process. Each seller has its own
+inventory database. The buyer uses `ask` under a standing limit. Calling
+`accept` would give the owner's explicit approval for that purchase.
+
+```sh
+.venv/wwap/bin/python -B tools/service_examples/actions/shared.py
+.venv/wwap/bin/python -B tools/service_examples/actions/shared.py --dispute
+```
+
+| What the buyer knows | Available test credits |
+| --- | ---: |
+| Ride, stay and lamp reserved with all three replies lost, then buyer restarted | 1.00 |
+| Three lookups confirm those charges | 1.00 |
+| Stay cancelled and refunded at the keeper, buyer still has the old receipt | 1.00 |
+| Buyer refreshes the payment and sees the refund | 6.00 |
+| One job booked for exactly the available amount | 0.00 |
+| Ride completed, lamp returned and work approved | 2.40 |
+| Same run with a dispute and a full refund for the job | 8.40 |
+
+Both attempts to book the job before the refresh require approval. No job
+acceptance reaches the seller until the buyer has the new receipt. This
+spending policy belongs to the buyer. The apps decide which reservations
+to cancel or refund.
+
 ## Lose the seller's working folder
 
 Run [the replacement example](replacement.py) for one app or all four.
