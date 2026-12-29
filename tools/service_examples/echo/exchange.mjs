@@ -235,8 +235,15 @@ export class Buyer {
   finish(a, reply, op, at = now()) {
     exact(reply, ['operation', 'answer', 'content', 'receipt', 'with', 'objects', 'evidence']);
     empty(reply.objects);
-    if (op === 'lookup' || reply.with.length) {
-      // The provider returns both signed records on lookup. No re-signing in this example.
+    this.learn(reply.evidence);
+    const { operation: o, answer: r, receipt } = reply;
+    this.verify(o, 'operation', 'serve', at);
+    assert.equal(o.caller, this.caller);
+    assert.equal(o.operation_key, a.operation_key);
+    assert.equal(o.acceptance_digest, digest(a));
+    assert(Array.isArray(reply.with));
+    if ((op === 'lookup' && o.state !== 'refused') || reply.with.length) {
+      // An accepted operation has both papers on lookup. No re-signing in this example.
       assert.equal(reply.with.length, 2);
       for (const expected of [this.quote, a]) {
         assert.deepEqual(
@@ -245,11 +252,23 @@ export class Buyer {
         );
       }
     }
-    this.learn(reply.evidence);
-    const { operation: o, answer: r, receipt } = reply;
-    this.verify(o, 'operation', 'serve', at);
+    const purchase = {
+      operation: o.operation_key,
+      quote: a.quote_digest,
+      acceptance: o.acceptance_digest,
+      amount: a.max_total.amount,
+    };
+    if (o.state === 'refused' && this.policy.refusal) {
+      // WIR-041. Only the keeper can release the amount set aside.
+      assert.equal(o.issuer, this.quote.record_keeper);
+      assert.equal(o.answer_digest, null);
+      assert.equal(o.receipt_digest, null);
+      assert.equal(r, null);
+      assert.equal(reply.content, null);
+      assert.equal(receipt, null);
+      return { ...purchase, state: o.state, charged: '0', receipt: null, ...this.policy.refusal(o) };
+    }
     this.verify(r, 'answer', 'serve', at);
-    assert.equal(o.caller, this.caller);
     assert.equal(r.audience, this.caller);
     assert.equal(o.state, 'ready');
     assert.equal(o.code, null);
@@ -261,20 +280,17 @@ export class Buyer {
       assert.equal(receipt.caller, this.caller);
     }
     checkReceipt(this.quote, receipt, r);
-    for (const x of receipt ? [o, r, receipt] : [o, r]) {
+    for (const x of receipt ? [r, receipt] : [r]) {
       assert.equal(x.operation_key, a.operation_key);
-      assert.equal(x.acceptance_digest, digest(a));
+      assert.equal(x.acceptance_digest, o.acceptance_digest);
     }
     const content = bytes(reply.content);
     assert(content.length <= 2097152);
     assert.deepEqual(info(content, this.media), r.content);
     return {
-      operation: o.operation_key,
-      quote: a.quote_digest,
-      acceptance: o.acceptance_digest,
+      ...purchase,
       answer: o.answer_digest,
       content: r.content.digest,
-      amount: a.max_total.amount,
       charged: receipt?.charged.amount ?? '0',
       receipt: o.receipt_digest,
       receipt_revision: receipt?.revision ?? null,

@@ -35,6 +35,10 @@ export function reservation(order) {
         assert.deepEqual(q.extensions, { [conditional]: true });
         assert.equal(q.terms.payees.length, 1, 'expected a direct payment to this seller');
       },
+      refusal(operation) {
+        assert.equal(operation.code, 'NO_CAPACITY');
+        return { code: operation.code, reservation: null };
+      },
       result(content) {
         const answer = readObject(content);
         const { booking } = answer;

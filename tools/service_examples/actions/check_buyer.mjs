@@ -1,7 +1,8 @@
 // Local choices and business checks, independent of the Python seller.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { encode } from '../echo/bytes.mjs';
+import { digest, encode, first, id, now, signRecord } from '../echo/bytes.mjs';
+import { Buyer, evidenceOf } from '../echo/exchange.mjs';
 import { reservation } from './buyer.mjs';
 
 const order = {
@@ -11,6 +12,49 @@ const order = {
   maximum: 325,
   allowConditional: true,
 };
+
+test('only a signed refusal by the keeper for this exact purchase settles it without a receipt', () => {
+  const owner = first('ml-dsa-65');
+  const issuer = first('ml-dsa-65');
+  const keeper = digest(issuer.identity);
+  const { policy, service, text, rail } = reservation({ ...order, provider: keeper });
+  const buyer = new Buyer(owner, keeper, service, Buffer.from(text), rail, policy);
+  // Enter after the quote checks. The two processes may already have lost the reply to Accept.
+  buyer.quote = { type: 'wwap.quote', version: 1, record_keeper: keeper };
+  const accepted = buyer.signed('acceptance', {
+    operation_key: id(), quote_digest: digest(buyer.quote), expires_at: now(60),
+    max_total: { asset_id: 'test:credit', amount: '325', exponent: 2 },
+  });
+  const decision = {
+    type: 'wwap.operation', version: 1, operation_id: id(), operation_key: accepted.operation_key,
+    issuer: keeper, caller: buyer.caller, acceptance_digest: digest(accepted), state: 'refused',
+    revision: '1', recorded_at: now(), answer_digest: null, receipt_digest: null, code: 'NO_CAPACITY',
+  };
+  function finish(fields = {}, extra = {}) {
+    const operation = signRecord(issuer.privateKey, issuer.identity.keys[0], { ...decision, ...fields });
+    return buyer.finish(accepted, {
+      operation, answer: null, content: null, receipt: null,
+      with: [], objects: [], evidence: evidenceOf(issuer.identity), ...extra,
+    }, 'lookup');
+  }
+  const refused = finish();
+  assert.equal(refused.state, 'refused');
+  assert.equal(refused.charged, '0');
+  assert.equal(refused.reservation, null);
+  assert.deepEqual(finish({}, { with: [buyer.quote, accepted] }), refused);
+  for (const fields of [
+    { state: 'unknown' }, { state: 'failed' }, { state: 'ready' }, { state: 'accepted' },
+    { operation_key: id() }, { acceptance_digest: digest(buyer.quote) }, { caller: keeper },
+    { answer_digest: digest(buyer.quote) }, { receipt_digest: digest(accepted) },
+  ]) assert.throws(() => finish(fields, { with: [buyer.quote, accepted] }));
+  for (const extra of [
+    { answer: {} }, { content: '' }, { receipt: {} }, { with: [accepted] },
+    { with: [buyer.quote, { ...accepted, operation_key: id() }] },
+    { operation: { ...decision, signatures: [] } },
+  ]) assert.throws(() => finish({}, extra));
+  buyer.quote.record_keeper = buyer.caller;
+  assert.throws(() => finish());
+});
 
 test('the buyer allows a conditional offer and chooses an integer limit', () => {
   const { policy } = reservation(order);

@@ -65,8 +65,20 @@ for `subject-to-availability/1`. A quote alone never confirms a booking.
    request details. The driver compares the operation and booking with the
    seller's records. A final process checks the saved result offline.
 
-Expect one reservation and one charge per app. This exercise ends at the
-initial booking. The Python examples below cover later changes and refunds.
+The driver also runs two buyers for the last place in each app. It lets
+both buyers send their acceptances before the seller decides either one.
+The first decision takes the place. The seller signs a refusal for the
+other buyer and exits before either reply arrives. Each buyer uses its own
+saved acceptance to look up its decision and checks it again offline.
+
+Expect one reservation, one charge and one refusal in each two-buyer run.
+The buyer recognizes a refusal for lack of capacity only when the seller
+is also the record keeper. Its signed operation must name this caller,
+operation key and acceptance. Silence or a pending decision leaves the
+purchase unresolved. A failed operation can involve a charge and is
+outside this example.
+
+The Python examples below cover later changes and refunds.
 Use temporary test directories only. A pending purchase includes a local
 test key and has no backup.
 
