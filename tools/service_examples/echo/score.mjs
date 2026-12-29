@@ -4,6 +4,7 @@ import { comparePage } from './lists.mjs';
 import { balances } from './returns.mjs';
 import { reply } from './replies.mjs';
 import { requestError, quoteError, convert } from './offer.mjs';
+import { agreement, reach } from './extension.mjs';
 import { bytes, encode, readObject, hash, raw, payload, keyId, unframe, good } from './bytes.mjs';
 const inputs = JSON.parse(fs.readFileSync(0));
 // The live caller and earlier groups need no message schema or error registry.
@@ -14,6 +15,8 @@ function otherName(c) {
 }
 const checked = (error) => error ? { error } : { accepted: true };
 const read = {
+  'core/agreements': agreement,
+  'core/reaches': reach,
   'core/requests': (c) => {
     const { records } = inputs['core/requests'];
     return checked(requestError(

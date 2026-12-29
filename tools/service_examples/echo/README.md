@@ -23,17 +23,18 @@ standard's export and scoring commands. This part needs no WWAP SDK.
 git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
 git -C run/echo-spec checkout --detach 50cf543055c27f22237dd4097bb6055cbdfb2718
 export WWAP_STANDARD="$PWD/run/echo-spec/standard"
-set -- core/encoding core/digests core/signatures core/frames core/bodies \
+set -- core/encoding core/digests core/signatures core/frames core/bodies core/agreements core/reaches \
   core/requests core/quotes core/replies core/set-aside core/lists core/balances core/conversions
 python3 "$WWAP_STANDARD/conformance.py" export "$@" > run/echo-input.json
 node tools/service_examples/echo/score.mjs < run/echo-input.json > run/echo-output.json
 python3 "$WWAP_STANDARD/conformance.py" score "$@" < run/echo-output.json
 node --test tools/service_examples/echo/check_price.mjs tools/service_examples/echo/check_balance.mjs \
   tools/service_examples/echo/check_lists.mjs tools/service_examples/echo/check_returns.mjs \
-  tools/service_examples/echo/check_bodies.mjs tools/service_examples/echo/check_offer.mjs
+  tools/service_examples/echo/check_bodies.mjs tools/service_examples/echo/check_offer.mjs \
+  tools/service_examples/echo/check_extension.mjs
 ```
 
-Expect 368 passes across the twelve groups. [The reader](score.mjs)
+Expect 386 passes across the fourteen groups. [The reader](score.mjs)
 uses [the byte operations](bytes.mjs) used for the live call. The live
 buyer reads the frame operation registry and Core record schema. The
 offline body checks also read the body schema and error registry.
@@ -41,6 +42,25 @@ The offer checks read the service kinds, uses, rails, refund rules and payee rol
 An unavailable signature algorithm stops the
 run. A failed signature check returns a boolean. The separate price tests
 cover the spending limit, payees, receipt links and remaining holds.
+
+## Check who agreed to a change
+
+The [extension checks](extension.mjs) separate two questions in
+[WIR-005](https://github.com/worldwideagent/wwaa-spec/blob/50cf543055c27f22237dd4097bb6055cbdfb2718/standard/core.md#32-extensions).
+
+- Where does the change apply? A receipt can fall under the extension
+  because it names this purchase. A list of open operations cannot,
+  even if it lists just this one purchase.
+- Who agreed? A buyer who accepts a quote naming the change has signed
+  a direct reference to that quote. A separate payee who stands to lose
+  money must also agree. Following a chain through other records cannot
+  supply that signature.
+
+These two exercises use shortened records. The signatures and structure
+are assumed checked. The inputs name everyone affected and use
+`critical_extensions` to indicate the change. This check alone cannot
+decide whether an unfamiliar rule is acceptable. The live buyer still
+accepts only the extensions it understands.
 
 ## Decide whether a quote fits a request
 
