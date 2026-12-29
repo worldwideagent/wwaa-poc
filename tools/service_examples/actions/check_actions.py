@@ -197,6 +197,7 @@ class SharedBudget(unittest.TestCase):
                 self.assertEqual(result["limit"], "11.65 test:credit")
                 self.assertEqual(result["available"], {
                     "after_restart": "1.00 test:credit", "after_lookups": "1.00 test:credit",
+                    "seller_restarted": "1.00 test:credit",
                     "before_refresh": "1.00 test:credit", "stay_refunded": "6.00 test:credit",
                     "job_booked": "0.00 test:credit", "finished": "8.40 test:credit" if dispute else "2.40 test:credit",
                 })
