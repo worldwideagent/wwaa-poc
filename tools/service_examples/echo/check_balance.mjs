@@ -1,7 +1,7 @@
 // Field-level examples only. The objects below are not signed wire records.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { digest } from './bytes.mjs';
+import { digest, hash, payload } from './bytes.mjs';
 import { position } from './balance.mjs';
 
 const money = (amount) => ({ amount: String(amount), asset_id: 'test:credit', exponent: 2 });
@@ -28,8 +28,32 @@ function purchase(price, cap = price) {
     ...scope, type: 'wwap.operation', issuer, caller: 'buyer', state, code: null,
     answer_digest: null, receipt_digest: null,
   });
-  return { scope, operation, receipt, read: (...rows) => position(quote, acceptance, rows) };
+  return { quote, acceptance, scope, operation, receipt, read: (...rows) => position(quote, acceptance, rows) };
 }
+
+test('a second name links the refund and preserves the original for the next correction', () => {
+  const { quote, acceptance, receipt } = purchase(12);
+  const other = (row) => hash(payload(row), 'test-shake256-512');
+  const paid = receipt(12, 0);
+  const partial = { ...receipt(12, 0, 4), previous: other(paid), revision: '2' };
+  const rest = { ...receipt(12, 0, 12), previous: digest(partial), revision: '3' };
+  const rows = [rest, paid, partial, paid];
+  const original = structuredClone(rows);
+  assert.deepEqual(position(quote, acceptance, rows, other), {
+    balance: { spent: '0', held: '0', free: '12' }, conflict: false,
+  });
+  assert.deepEqual(rows, original);
+  assert.equal(position(quote, acceptance, rows).conflict, true);
+});
+
+test('a different acceptance stays different even when two names are supported', () => {
+  const { quote, acceptance, receipt } = purchase(12);
+  const other = (row) => hash(payload(row), 'test-shake256-512');
+  const paid = { ...receipt(12, 0), acceptance_digest: other(acceptance) };
+  assert.equal(position(quote, acceptance, [paid], other).balance.spent, '12');
+  paid.acceptance_digest = other({ ...acceptance, operation_key: 'two' });
+  assert.deepEqual(position(quote, acceptance, [paid], other).balance.errors, [mismatch]);
+});
 
 test('an exact amount above the safe integer range and a conflict at the keeper', () => {
   const amount = 9007199254740993n;

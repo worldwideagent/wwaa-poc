@@ -6,7 +6,9 @@ const read = {
   'core/set-aside': (c) => {
     const { records } = inputs['core/set-aside'];
     const rows = c.evidence.map((name) => records[name]);
-    return position(records[c.quote], records[c.acceptance], rows).balance;
+    const other = 'test-shake256-512';
+    const otherName = c.algorithms?.includes(other) ? (row) => hash(payload(row), other) : undefined;
+    return position(records[c.quote], records[c.acceptance], rows, otherName).balance;
   },
   'core/signatures': (c) => ({
     valid: good(c.suite, bytes(c.public_key), Buffer.from(c.message, 'hex'), bytes(c.signature)),

@@ -16,7 +16,7 @@ standard's export and scoring commands. This part needs no WWAP SDK.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
-git -C run/echo-spec checkout --detach 6a8b47d2c14c895be3274897a96b001b736b9349
+git -C run/echo-spec checkout --detach d38c558b0f11006748b7a8b8abe4170d9e717204
 export WWAP_STANDARD="$PWD/run/echo-spec/standard"
 set -- core/encoding core/digests core/signatures core/frames core/set-aside
 python3 "$WWAP_STANDARD/conformance.py" export "$@" > run/echo-input.json
@@ -25,7 +25,7 @@ python3 "$WWAP_STANDARD/conformance.py" score "$@" < run/echo-output.json
 node --test tools/service_examples/echo/check_price.mjs tools/service_examples/echo/check_balance.mjs
 ```
 
-Expect 119 passes across the five groups. [The reader](score.mjs)
+Expect 123 passes across the five groups. [The reader](score.mjs)
 uses [the byte operations](bytes.mjs) used for the live call. The only
 standard files the JavaScript modules read are the operation registry
 and the Core record schema. An unavailable signature algorithm stops the
@@ -34,11 +34,16 @@ cover the spending limit, payees, receipt links and remaining holds.
 
 ## Check what a single purchase leaves available
 
-The 61 `core/set-aside` inputs exercise [the balance calculation](balance.mjs).
+The 65 `core/set-aside` inputs exercise [the balance calculation](balance.mjs).
 The exercise assumes that a caller has already checked the record formats,
 signatures and authority. It uses one quote and acceptance, with no Ledger
 proofs. It does not move money. The live echo still uses its own stricter
 [price and receipt checks](price.mjs).
+
+Some exercises enable a second name for a record. The reader computes
+both names from each paper it has. A refund can refer to the first receipt
+under either name. An answer that arrives later can still limit what a
+payee receives. The live call uses the ordinary Core name.
 
 ```js
 import { position } from './balance.mjs';
