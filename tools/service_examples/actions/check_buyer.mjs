@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { digest, encode, first, id, now, signRecord } from '../echo/bytes.mjs';
 import { Buyer, evidenceOf } from '../echo/exchange.mjs';
-import { decision, reservation } from './buyer.mjs';
+import { decision, reservation, status } from './buyer.mjs';
 
 const order = {
   provider: 'shake256-512:' + 'a'.repeat(128),
@@ -128,5 +128,31 @@ test('a signed response still has to describe the requested reservation', () => 
     { details: { ...order.request, pickup: 'office' } }, { extra: true },
   ]) {
     assert.throws(() => policy.result(encode({ ...reply, ...change })));
+  }
+});
+
+test('a status read checks the service, booking, evidence and local refund state', () => {
+  const id = '4'.repeat(24);
+  const proof = 'a'.repeat(64);
+  assert.throws(() => status('reserve-work', null));
+  for (const [service, state, refund] of [
+    ['ride', 'riding', 'none'],
+    ['stay', 'cancelled', 'due'],
+    ['market', 'returned', 'confirmed'],
+    ['work', 'disputed', 'none'],
+  ]) {
+    const read = status('reserve-' + service, { booking: id });
+    assert.equal(read.service, 'status-' + service);
+    assert.deepEqual(JSON.parse(read.text), { booking: id });
+    assert.equal(read.policy.kind, 'answer');
+    assert.equal(read.policy.maximum, 0n);
+    const answer = { id, service, state, refund, proof: service === 'work' ? proof : null };
+    const check = (changes) => read.policy.result(encode({ ...answer, ...changes }));
+    assert.deepEqual(check({}), { status: answer });
+    for (const bad of [
+      { id: '7'.repeat(24) }, { service: 'other' }, { state: 'paid' },
+      { proof: service === 'work' ? null : proof }, { amount: 100 },
+      { refund: refund === 'none' ? 'confirmed' : 'none' },
+    ]) assert.throws(() => check(bad));
   }
 });

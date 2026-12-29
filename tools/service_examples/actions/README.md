@@ -133,6 +133,33 @@ checks both revisions, the link to the previous receipt when present,
 and the amounts across any gap. A conflicting signed correction stops
 this example and leaves both records for review.
 
+## Ask what happened to a booking
+
+Run the [status tests](check_status.py) after the JavaScript setup above.
+
+```sh
+.venv/wwap/bin/python -B tools/service_examples/actions/check_status.py -v
+```
+
+With a saved reservation, run `node buyer.mjs DIR PORT status 1` from
+this directory. The number names an observation in the buyer's folder.
+Use one to nine decimal digits with no leading zero. The number stays
+local. Reuse it to recover a lost reply or check a saved answer offline
+with port `0`. Choose a new number to ask the seller again. Each new
+observation is a free request signed by the original buyer.
+
+In the tests the seller answers, exits before sending the reply and
+changes the booking on restart. Retrying `status 1` recovers the first
+answer. Asking for `status 2` shows a ride in progress, a cancelled stay,
+a shipped lamp or a submitted illustration. OpenWork compares the
+reported digest with the submitted bytes before disputing the work.
+
+The seller may still report a refund as `due` after returning all the
+money if it lost the local confirmation. Use `refresh` on the original
+payment to check the amount returned. A later observation shows
+`confirmed` once the seller records the confirmation. Each saved
+observation keeps its original answer.
+
 ## Recover a customer decision
 
 Run the [decision tests](check_decision.py) with the setup above.

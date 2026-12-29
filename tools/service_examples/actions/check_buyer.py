@@ -20,15 +20,15 @@ from wwaa import Agent
 from wwaa.net.local import Crashed
 
 
-def run_buyer(folder, address, order, action="exchange"):
+def run_buyer(folder, address, order, action="exchange", *arguments):
     (folder / "order.json").write_text(json.dumps(order))
     port = 0
     if address:
         port = urlsplit(address["url"]).port
         cert = ssl.DER_cert_to_PEM_cert(base64.b64decode(address["ca"]))
         (folder / "ca.pem").write_text(cert)
-    return subprocess.run(["node", str(Path(__file__).with_name("buyer.mjs")), str(folder), str(port), action],
-                          capture_output=True, text=True, timeout=90, check=False)
+    command = ["node", str(Path(__file__).with_name("buyer.mjs")), str(folder), str(port), action, *arguments]
+    return subprocess.run(command, capture_output=True, text=True, timeout=90, check=False)
 
 
 def last_place(store, password, path, offer, pipe):
