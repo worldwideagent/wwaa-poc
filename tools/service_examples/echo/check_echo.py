@@ -13,6 +13,7 @@ from urllib.parse import urlsplit
 from wwaa import Agent, Money
 from wwaa.net.frame import FrameServer
 from wwaa.net.http_server import HttpServer
+from wwaa.service import Source
 from wwaa.standard.encoding import digest, raw_digest, unb64
 from wwaa.testing import make_certificate
 
@@ -23,10 +24,11 @@ PRICE = "0.40"
 ABOVE_LIMIT = "0.41"
 
 
-def serve(folder, password, first, drop, channel, mode, amount):
+def serve(folder, password, first, drop, channel, mode, amount, unused):
     """Run in a child so a simulated loss can stop the seller before it sends a reply."""
     store = folder / "seller"
     price = Money(amount, "test:credit") if amount else None
+    share = Money(unused, "test:credit") if unused else None
     seller = Agent.create(store, "seller", passphrase=password, quick=True) if first else Agent.open(
         store, passphrase=password)
 
@@ -60,7 +62,10 @@ def serve(folder, password, first, drop, channel, mode, amount):
             seller.endpoints[endpoint] = [server.locator]
             if first:
                 # After restart, the application no longer offers this service.
-                @seller.service("echo", price=price)
+                # An echo never consults the optional glossary, so its share stays with the buyer.
+                sources = [Source("Glossary", raw_digest(b"glossary"), seller.identity, share)] if share else []
+
+                @seller.service("echo", price=price, sources=sources)
                 def echo(text: str) -> str:
                     with (folder / "executions").open("ab") as log:
                         log.write(text.encode() + b"\n")
@@ -77,12 +82,15 @@ def serve(folder, password, first, drop, channel, mode, amount):
                 channel.send(None)
                 return
             sale, = sales
-            channel.send((sale.operation_key, sale.state, sale.charged == price if price else not sale.charged))
+            channel.send((sale.operation_key, sale.state, sale.charged.amount if sale.charged else 0))
 
 
 class EchoTest(unittest.TestCase):
-    def exchange(self, *drops, first="frame-stream", restart="frame-stream", amount=None):
+    def exchange(self, *drops, first="frame-stream", restart="frame-stream", amount=None, unused=None):
         paid = amount is not None
+        charged = Money(amount, "test:credit").amount if paid else 0
+        if unused:
+            charged -= Money(unused, "test:credit").amount
         ctx = multiprocessing.get_context("spawn")
         with TemporaryDirectory() as directory:
             folder = Path(directory)
@@ -99,7 +107,7 @@ class EchoTest(unittest.TestCase):
             for turn, loss in enumerate((*drops, None)):
                 parent, child = ctx.Pipe()
                 mode = restart if turn else first
-                peer = ctx.Process(target=serve, args=(folder, password, not turn, loss, child, mode, amount))
+                peer = ctx.Process(target=serve, args=(folder, password, not turn, loss, child, mode, amount, unused))
                 with parent, child:
                     peer.start()
                     child.close()
@@ -137,12 +145,13 @@ class EchoTest(unittest.TestCase):
                         report = json.loads(reply.stdout)
                         self.assertEqual(report["from"], "lookup" if turn else "accept")
                         self.assertEqual(report["amount"], "40" if paid else "0")
+                        self.assertEqual(report["charged"], str(charged))
                         self.assertEqual(bool(report["receipt"]), paid)
                         self.assertEqual(report["receipt_revision"], "2" if paid else None)
                         self.assertEqual(report["text"], MESSAGE)
                         parent.send("stop")
                         self.assertTrue(parent.poll(45))
-                        self.assertEqual(parent.recv(), (report["operation"], "ready", True))
+                        self.assertEqual(parent.recv(), (report["operation"], "ready", charged))
                         peer.join(20)
                         self.assertEqual(peer.exitcode, 0)
                     finally:
@@ -184,6 +193,12 @@ class EchoTest(unittest.TestCase):
 
     def test_paid_lookup_after_two_lost_replies(self):
         self.exchange("accept", "lookup", first="https", amount=PRICE)
+
+    def test_unused_source_reduces_the_charge(self):
+        self.exchange(amount=PRICE, unused="0.25")
+
+    def test_zero_charge_after_a_lost_reply(self):
+        self.exchange("accept", first="https", amount=PRICE, unused=PRICE)
 
     def test_above_limit_stops_before_acceptance(self):
         self.exchange(first="https", amount=ABOVE_LIMIT)

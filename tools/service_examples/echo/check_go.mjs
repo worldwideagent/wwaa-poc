@@ -55,6 +55,7 @@ async function exchange(rail) {
     const buyer = JSON.parse(reply.stdout);
     assert.equal(buyer.from, 'lookup');
     assert.equal(buyer.amount, rail === 'none' ? '0' : '40');
+    assert.equal(buyer.charged, buyer.amount);
     assert.equal(buyer.text, text);
 
     seller.stdin.end();

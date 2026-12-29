@@ -1,5 +1,12 @@
 // A single echo. The caller opts into test credits before asking for a price.
 import assert from 'node:assert/strict';
+import { limits, pays } from './balance.mjs';
+import { digest } from './bytes.mjs';
+
+function total(allowed) {
+  assert(allowed);
+  return [...allowed.values()].reduce((sum, amount) => sum + amount, 0n);
+}
 
 export function checkPrice(quote, provider, assets, rail) {
   const { price, terms } = quote;
@@ -20,18 +27,31 @@ export function checkPrice(quote, provider, assets, rail) {
   assert(typeof price.amount === 'string' && /^[1-9][0-9]{0,37}$/.test(price.amount));
   assert(BigInt(price.amount) <= 40n, 'echo exceeds 0.40 test credits');
   assert(Number.isInteger(terms.retain_seconds) && terms.retain_seconds >= 86400);
-  // The only supported paid offer has a single payee receiving the full amount.
-  assert.deepEqual(terms.payees, [{ identity: provider, role: 'provider', amount: price.amount }]);
+  // One seller, with at most one optional source of its own.
+  assert(Array.isArray(terms.payees) && [1, 2].includes(terms.payees.length));
+  for (const [i, p] of terms.payees.entries()) {
+    assert.deepEqual(p, { identity: provider, role: i ? 'source' : 'provider', amount: p.amount });
+  }
+  assert.equal(total(limits(terms.payees)), BigInt(price.amount));
 }
 
-export function checkReceipt(quote, receipt) {
+export function checkReceipt(quote, receipt, answer) {
+  const payees = quote.terms.payees;
+  const adjusted = Object.hasOwn(answer.extensions ?? {}, 'charge/1');
+  assert.deepEqual(answer.critical_extensions ?? [], adjusted ? ['charge/1'] : []);
+  const allowed = limits(payees, answer.extensions?.['charge/1']);
+  const due = total(allowed);
   if (receipt === null) {
     assert.equal(quote.rail, 'none', 'a paid answer needs its receipt');
     return;
   }
+  // At a positive quoted price a release cannot confirm an answer, even for zero (WIR-041).
+  if (quote.rail !== 'none' || receipt.answer_digest !== null) {
+    assert.equal(receipt.answer_digest, digest(answer));
+  }
   assert.equal(receipt.rail, quote.rail);
   assert(['booked', 'settled'].includes(receipt.status));
-  assert.deepEqual(receipt.charged, quote.price);
+  assert.deepEqual(receipt.charged, { ...quote.price, amount: String(due) });
   const zero = { ...quote.price, amount: '0' };
   assert.deepEqual(receipt.returned, zero);
   assert.deepEqual(receipt.still_chargeable, zero);
@@ -40,9 +60,5 @@ export function checkReceipt(quote, receipt) {
   assert(typeof receipt.revision === 'string' && /^[1-9][0-9]{0,37}$/.test(receipt.revision));
   if (receipt.revision === '1') assert.equal(receipt.previous, null);
   else assert(typeof receipt.previous === 'string' && /^shake256-512:[a-f0-9]{128}$/.test(receipt.previous));
-  if (quote.rail === 'none') {
-    for (const p of receipt.payees) assert.equal(p.amount, '0');
-  } else {
-    assert.deepEqual(receipt.payees, quote.terms.payees);
-  }
+  assert(pays(receipt.payees, allowed, due));
 }

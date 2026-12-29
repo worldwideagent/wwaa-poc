@@ -6,13 +6,16 @@ import { digest } from './bytes.mjs';
 const unit = (a, b) => a.asset_id === b.asset_id && a.exponent === b.exponent;
 const pair = (row) => JSON.stringify([row.identity, row.role]);
 const mismatch = 'BINDING_MISMATCH';
+const whole = (amount) => typeof amount === 'string' && /^(0|[1-9][0-9]{0,37})$/.test(amount);
 
 // charge/1 follows quote order. Receipt rows may split or reorder the amounts.
-function limits(payees, amounts) {
-  if (amounts && amounts.length !== payees.length) return null;
+export function limits(payees, amounts) {
+  if (amounts !== undefined && (!Array.isArray(amounts) || amounts.length !== payees.length)) return null;
   const allowed = new Map();
   for (const [i, row] of payees.entries()) {
-    const amount = BigInt(amounts ? amounts[i] : row.amount);
+    const raw = amounts ? amounts[i] : row.amount;
+    if (!whole(raw) || !whole(row.amount)) return null;
+    const amount = BigInt(raw);
     if (amount > BigInt(row.amount)) return null;
     const key = pair(row);
     allowed.set(key, (allowed.get(key) ?? 0n) + amount);
@@ -29,16 +32,22 @@ function receiptError(quote, row, allowed) {
   if (back > paid || paid + held > BigInt(quote.price.amount)) return mismatch;
   if ((row.status === 'reversed') !== (paid > 0n && back === paid)) return mismatch;
   if ((row.revision === '1') !== (row.previous === null)) return mismatch;
+  return pays(row.payees, allowed, paid) ? null : mismatch;
+}
+
+export function pays(payees, allowed, paid) {
+  if (!allowed || !Array.isArray(payees)) return false;
   const left = new Map(allowed);
   let sum = 0n;
-  for (const p of row.payees) {
+  for (const p of payees) {
+    if (!whole(p.amount)) return false;
     const key = pair(p);
     const part = BigInt(p.amount);
-    if (!left.has(key) || part > left.get(key)) return mismatch;
+    if (!left.has(key) || part > left.get(key)) return false;
     left.set(key, left.get(key) - part);
     sum += part;
   }
-  return sum === paid ? null : mismatch;
+  return sum === paid;
 }
 
 function fits(a, b) {
