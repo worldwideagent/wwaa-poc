@@ -1,14 +1,22 @@
 import fs from 'node:fs';
 import { position } from './balance.mjs';
+import { comparePage } from './lists.mjs';
 import { bytes, encode, readObject, hash, raw, payload, keyId, unframe, good } from './bytes.mjs';
 const inputs = JSON.parse(fs.readFileSync(0));
+function otherName(c) {
+  const other = 'test-shake256-512';
+  return c.algorithms?.includes(other) ? (row) => hash(payload(row), other) : undefined;
+}
 const read = {
+  'core/lists': (c) => {
+    const { records } = inputs['core/lists'];
+    const changes = c.revocations.map((name) => records[name]);
+    return comparePage(records[c.question], records[c.list], c.identity_sequence, changes, otherName(c));
+  },
   'core/set-aside': (c) => {
     const { records } = inputs['core/set-aside'];
     const rows = c.evidence.map((name) => records[name]);
-    const other = 'test-shake256-512';
-    const otherName = c.algorithms?.includes(other) ? (row) => hash(payload(row), other) : undefined;
-    return position(records[c.quote], records[c.acceptance], rows, otherName).balance;
+    return position(records[c.quote], records[c.acceptance], rows, otherName(c)).balance;
   },
   'core/signatures': (c) => ({
     valid: good(c.suite, bytes(c.public_key), Buffer.from(c.message, 'hex'), bytes(c.signature)),
@@ -34,7 +42,7 @@ for (const [key, { cases }] of Object.entries(inputs)) {
   results[key] = Object.create(null);
   for (const c of cases) {
     // A missing algorithm or an execution error cannot establish that a signature is invalid.
-    if (key === 'core/signatures' || key === 'core/digests' || key === 'core/set-aside')
+    if (key === 'core/signatures' || key === 'core/digests' || key === 'core/set-aside' || key === 'core/lists')
       results[key][c.id] = read[key](c);
     else {
       try {
