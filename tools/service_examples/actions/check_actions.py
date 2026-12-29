@@ -13,7 +13,7 @@ import book
 import discovery
 from catalog import LAMP, RIDE, ROOM, TASK, evidence, nights
 from example import BUDGET, WORK, credit, exercise, offer_services, reconcile, return_due
-from relocate import read_decision
+from relocate import confirm_buyer, read_decision
 from replacement import exercise as replace_seller
 from wwaa import LocalNetwork, OutcomeUnknown, StillWorking
 from wwaa.errors import NoReply, NotDelivered, QuoteExpired, Unreachable
@@ -196,6 +196,25 @@ class SignedActions(unittest.TestCase):
         book.create(self.path)
         self.net = LocalNetwork()
         self.addCleanup(self.net.close)
+
+    def test_only_the_buyers_fresh_reply_confirms_its_keys(self):
+        seller = self.net.agent("seller")
+        buyer = self.net.agent("customer")
+        keys = buyer.keys.evidence()
+        old = []
+
+        def remember(nonce):
+            old.append(nonce)
+            return nonce, keys
+
+        with patch.object(seller.store.evidence, "confirm", wraps=seller.store.evidence.confirm) as confirm:
+            confirm_buyer(seller.store, buyer.identity, remember)
+            confirm.assert_called_once()
+            with self.assertRaisesRegex(RuntimeError, "Stale reply"):
+                confirm_buyer(seller.store, buyer.identity, lambda nonce: (old[0], keys))
+            with self.assertRaisesRegex(RuntimeError, "Wrong buyer"):
+                confirm_buyer(seller.store, buyer.identity, lambda nonce: (nonce, seller.keys.evidence()))
+            confirm.assert_called_once()
 
     def test_seller_manifest_and_service_must_all_match_before_checkout(self):
         seller = self.net.agent("seller")

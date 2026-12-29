@@ -56,6 +56,13 @@ def offer_services(agent, path, offer, *, lose=False):
     def reserve(request: dict, context: Context) -> dict:
         return dispatch(path, agent.identity, context, request, lose=lose)
 
+    offer_follow_up(agent, path, offer)
+
+
+def offer_follow_up(agent, path, offer):
+    """Use the existing decision store for customer actions and status."""
+    name = offer.service
+
     @agent.service("manage-" + name, kind="action")
     def manage(request: dict, context: Context) -> dict:
         return dispatch(path, agent.identity, context, request)
@@ -130,47 +137,68 @@ def reserve_after_loss(net, path, offer, directories=None):
     return seller, buyer, received, observed
 
 
+def decisions(path, provider, offer, booking, ask, *, dispute=False):
+    """Provider steps happen locally. The buyer sends only customer requests."""
+    reference = booking["booking"]
+    states = [booking["state"]]
+    check(states[0] == offer.initial, "Wrong initial decision")
+
+    def customer(action, **details):
+        request = {"booking": reference, "action": action, **details}
+        result = ask("manage-" + offer.service, request)
+        replay = ask("manage-" + offer.service, request)
+        check(replay.continued and result.operation.operation_key == replay.operation.operation_key
+              and result.content == replay.content and not result.paid,
+              "A customer decision was repeated")
+        states.append(json.loads(result.content)["state"])
+
+    def operator(action, content=None):
+        row = book.fulfil(path, provider, reference, action, content)
+        states.append(row["state"])
+
+    if offer == RIDE:
+        operator("pickup")
+        operator("finish")
+    elif offer == ROOM:
+        customer("cancel")
+    elif offer == LAMP:
+        operator("ship")
+        customer("return")
+    elif offer == TASK:
+        operator("submit", WORK)
+        status = ask("status-work", {"booking": reference})
+        proof = json.loads(status.content)["proof"]
+        check(proof == evidence(WORK), "The submitted work differs")
+        customer("dispute" if dispute else "approve", proof=proof)
+        if dispute:
+            operator("grant-refund")
+
+    returned = offer in (ROOM, LAMP) or dispute
+    return states, returned
+
+
+def check_outcome(path, provider, offer, buyer, operation, states, returned, state):
+    check(state["state"] == states[-1], "Old status after a lost reply")
+    check(state["refund"] == ("confirmed" if returned else "none"), "Wrong refund status")
+    check(book.available(path, provider, offer) == releases(offer.service, state["state"]),
+          "Availability disagrees with the final decision")
+    check(book.count_bookings(path, provider) == 1, "Expected one booking")
+    spent = buyer.result(operation).paid
+    check(spent == credit(0 if returned else offer.units), "Wrong net charge")
+    check(buyer.wallet.available == credit(BUDGET) - spent, "The wallet does not balance")
+    check(not buyer.open_operations(), "A purchase stayed open")
+    return spent
+
+
 def exercise(offer, *, dispute=False, mesh=False):
     with TemporaryDirectory() as folder, LocalNetwork() as net:
         path = Path(folder) / "business.db"
         book.create(path)
         with discovery.directories(net) if mesh else nullcontext() as directories:
             seller, buyer, paid, observed = reserve_after_loss(net, path, offer, directories)
-        reference = json.loads(paid.content)["booking"]
-        states = [json.loads(paid.content)["state"]]
-        check(states[0] == offer.initial, "Wrong initial decision")
-
-        def customer(action, **details):
-            request = {"booking": reference, "action": action, **details}
-            result = buyer.ask(seller, "manage-" + offer.service, request)
-            replay = buyer.ask(seller, "manage-" + offer.service, request)
-            check(replay.continued and result.content == replay.content and not result.paid,
-                  "A customer decision was repeated")
-            states.append(json.loads(result.content)["state"])
-
-        def operator(action, content=None):
-            row = book.fulfil(path, seller.identity, reference, action, content)
-            states.append(row["state"])
-            return row
-
-        if offer == RIDE:
-            operator("pickup")
-            operator("finish")
-        elif offer == ROOM:
-            customer("cancel")
-        elif offer == LAMP:
-            operator("ship")
-            customer("return")
-        elif offer == TASK:
-            operator("submit", WORK)
-            status = buyer.ask(seller, "status-work", {"booking": reference})
-            proof = json.loads(status.content)["proof"]
-            check(proof == evidence(WORK), "The submitted work differs")
-            customer("dispute" if dispute else "approve", proof=proof)
-            if dispute:
-                operator("grant-refund")
-
-        returned = offer in (ROOM, LAMP) or dispute
+        booking = json.loads(paid.content)
+        states, returned = decisions(path, seller.identity, offer, booking,
+                                     lambda *args: buyer.ask(seller, *args), dispute=dispute)
         if returned:
             return_due(path, seller, lose_confirmation=True)
             check(len(book.due(path, seller.identity)) == 1, "The local confirmation should still be missing")
@@ -181,21 +209,12 @@ def exercise(offer, *, dispute=False, mesh=False):
             buyer.refresh_payment(paid.operation)
 
         net.drop_reply(operation="accept")
-        final = buyer.ask(seller, "status-" + offer.service, {"booking": reference}, new=True)
+        final = buyer.ask(seller, "status-" + offer.service, {"booking": booking["booking"]}, new=True)
         state = json.loads(final.content)
-        check(state["state"] == states[-1], "Old status after a lost reply")
-        check(state["refund"] == ("confirmed" if returned else "none"), "Wrong refund status")
-        check(book.available(path, seller.identity, offer) == releases(offer.service, state["state"]),
-              "Availability disagrees with the final decision")
-        bookings = book.count_bookings(path, seller.identity)
-        check(bookings == 1, "Expected one booking")
         net.stop("seller")
-        spent = buyer.result(paid.operation).paid
-        check(spent == credit(0 if returned else offer.units), "Wrong net charge")
-        check(buyer.wallet.available == credit(BUDGET) - spent, "The wallet does not balance")
-        check(not buyer.open_operations(), "A purchase stayed open")
+        spent = check_outcome(path, seller.identity, offer, buyer, paid.operation, states, returned, state)
         return {"app": offer.name, **observed, "after_loss": "unknown", "recovered_by": "lookup",
-                "states": states, "bookings": bookings, "test_credit": {"charged": str(paid.paid),
+                "states": states, "bookings": 1, "test_credit": {"charged": str(paid.paid),
                 "refund": state["refund"], "net": str(spent)}}
 
 

@@ -101,6 +101,29 @@ The buyer reopens its store and asks twice. Check for one reservation,
 one lookup at the seller and the same receipt at both ends. The keeper
 must have released the entire hold and paid the seller exactly once.
 
+To continue after that lookup, run the same customer and provider steps
+as in the table above. The second command disputes the OpenWork submission
+and returns the payment.
+
+```sh
+.venv/wwap/bin/python -B tools/service_examples/actions/relocate.py --finish
+.venv/wwap/bin/python -B tools/service_examples/actions/relocate.py OpenWork --dispute
+```
+
+The first balances show the purchase. The `outcome` field shows the final
+states, refund status and balances. Each customer action is sent twice.
+When the app owes a refund, it loses the local confirmation and requests
+the same cumulative amount again. Compare the final signed receipt at both
+ends with the keeper's balances.
+
+After losing its records, the seller needs a fresh answer from the buyer's
+owner before it can accept a new delegated action, even one with no price
+(WIR-021). Here the test driver asks the owner's key store directly, with
+a new nonce. This handoff is local. Across machines, use an authenticated
+channel to that owner. A matching nonce alone cannot establish who answered.
+The original reservation callback still permits only the one lookup.
+The app supplies its normal management and status services separately.
+
 This command runs on one computer with private test certificates. To
 separate the roles, give the buyer, keeper and inventory worker their
 own stores. Start the replacement at the original seller's address with
