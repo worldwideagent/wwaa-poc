@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { position } from './balance.mjs';
 import { comparePage } from './lists.mjs';
 import { balances } from './returns.mjs';
+import { reply } from './replies.mjs';
 import { bytes, encode, readObject, hash, raw, payload, keyId, unframe, good } from './bytes.mjs';
 const inputs = JSON.parse(fs.readFileSync(0));
 // The live caller and earlier groups need no message schema or error registry.
@@ -12,6 +13,16 @@ function otherName(c) {
 }
 const read = {
   'core/bodies': bodyReader,
+  'core/replies': (c) => {
+    const { records } = inputs['core/replies'];
+    return reply(records[c.quote], records[c.acceptance], records[c.record], c.expected_type, {
+      otherName: otherName(c),
+      content: typeof c.content === 'string' ? Buffer.from(c.content, 'hex') : undefined,
+      answer: records[c.answer],
+      beside: c.beside?.map((name) => records[name]),
+      first: records[c.first],
+    });
+  },
   'core/balances': (c) => balances(c.free, c.steps),
   'core/lists': (c) => {
     const { records } = inputs['core/lists'];
