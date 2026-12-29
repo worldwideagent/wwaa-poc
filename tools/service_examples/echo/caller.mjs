@@ -34,19 +34,24 @@ function save(dir, file, b) {
   }
 }
 
-export async function purchase({ dir, port, name, service, text, mode, rail, action = 'exchange', policy }) {
+export function purchase(options) {
+  return exchange(options);
+}
+
+async function exchange({ dir, port, name, service, text, mode, rail, action = 'exchange', policy, next }, parent) {
   assert(['exchange', 'inspect', 'refresh'].includes(action), 'unknown test action');
   assert(/^shake256-512:[a-f0-9]{128}$/.test(name));
   assert(['none', 'test-credit'].includes(rail), 'unknown test payment');
   const path = (file) => join(dir, file);
   const { pack, send } = binding(mode);
   const call = (op, request) =>
-    send({ host: '127.0.0.1', port: Number(port), ca: readFileSync(path('ca.pem')) }, op, request);
+    send({ host: '127.0.0.1', port: Number(port), ca: readFileSync(join(parent?.dir ?? dir, 'ca.pem')) }, op, request);
   const invitation = [name, service, text];
   if (policy) invitation.push(policy.maximum.toString());
   const resume = existsSync(path('pending'));
   assert(action !== 'inspect' || resume, 'no saved purchase to inspect');
   const done = existsSync(path('result'));
+  assert(!next || done, 'a follow-up requires the saved result');
   assert(action !== 'refresh' || (done && rail === 'test-credit'), 'no completed payment to refresh');
   assert(!done || resume, 'missing signed purchase');
   const saved = resume ? decode(readFileSync(path('pending'))) : null;
@@ -54,7 +59,8 @@ export async function purchase({ dir, port, name, service, text, mode, rail, act
     assert.deepEqual(invitation, saved.invitation, 'different invitation');
     assert.equal(rail, saved.rail ?? 'none', 'different test payment');
   }
-  const owner = saved ? { identity: saved.identity, privateKey: createPrivateKey(saved.pem) } : first();
+  const owner = parent?.owner ?? (saved ? { identity: saved.identity, privateKey: createPrivateKey(saved.pem) } : first());
+  if (saved) assert.deepEqual(saved.identity, owner.identity);
   check(owner.identity, 'wwap.identity', owner.identity.keys[0]);
   const buyer = new Buyer(owner, name, service, Buffer.from(text), rail, policy);
   const history = [];
@@ -84,6 +90,10 @@ export async function purchase({ dir, port, name, service, text, mode, rail, act
         if (history.length) assert(newer(buyer.quote, acceptance, history, entry.reply));
         history.push(entry.reply);
       } while (history.length <= corrections);
+      if (next) {
+        // The same caller and provider, a separate free operation and one copy of the key.
+        return exchange({ ...next(latest), name, port, mode, rail: 'none' }, { owner, dir });
+      }
       if (action !== 'refresh') return { from: 'disk', ...latest };
       assert(history.at(-1).receipt, 'no receipt to refresh');
     }
@@ -104,13 +114,12 @@ export async function purchase({ dir, port, name, service, text, mode, rail, act
     op = 'accept';
     request = pack(op, accepting);
     // WIR-032. The exact frame or HTTPS body exists before the provider can receive any of it.
-    const pem = owner.privateKey.export({ format: 'pem', type: 'pkcs8' });
     save(
       dir,
       'pending',
       encode({
         identity: owner.identity,
-        pem,
+        ...(parent ? {} : { pem: owner.privateKey.export({ format: 'pem', type: 'pkcs8' }) }),
         invitation,
         binding: mode,
         rail,
