@@ -84,6 +84,7 @@ export class Buyer {
     shape(m, 'manifest');
     this.learn(m);
     this.verify(m, 'manifest', 'offer', at);
+    if (this.policy.manifest !== undefined) assert.equal(digest(m), this.policy.manifest, 'the listed offer changed');
     assert.equal(periodError(m, at, 90), null);
     assert(m.suites.includes(this.owner.identity.keys[0].suite));
     this.assets = new Map(m.assets.map((a) => [a.asset_id, a.exponent]));
