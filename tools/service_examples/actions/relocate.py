@@ -9,8 +9,9 @@ from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 import book
-from catalog import EXAMPLES
-from example import BUDGET, check, credit, run_worker
+from catalog import EXAMPLES, TASK
+from example import (BUDGET, check, check_outcome, credit, decisions, offer_follow_up,
+                     return_due, run_worker)
 from live import Connection, serve, until_exit
 from replacement import CheckedOffers, first_attempt, resume_purchase
 from wwaa import Agent, Context
@@ -18,7 +19,8 @@ from wwaa.net.local import Crashed
 from wwaa.rails import Clearing
 from wwaa.service import RecordKeeper
 from wwaa.signing import SystemClock
-from wwaa.standard.encoding import digest
+from wwaa.standard.encoding import digest, new_identifier
+from wwaa.standard.identity import gather
 from wwaa.store import Store
 
 
@@ -116,7 +118,48 @@ def interrupted(home, owner, password, keeper, offer, path, pipe):
         threading.Event().wait(180)
 
 
-def lose_host(root, keeper, card, offer):
+def confirm_buyer(store, caller, ask_owner):
+    """WIR-021. Use a direct, authenticated channel to the buyer's owner after the loss."""
+    nonce = new_identifier()
+    asked = store.clock.now()
+    reply, keys = ask_owner(nonce)
+    check(reply == nonce, "Stale reply from the buyer's owner")
+    fresh = gather(keys)
+    check(set(fresh.states) == {caller}, "Wrong buyer")
+    current = store.evidence.learn(keys).state(caller)
+    current.require_usable()
+    check(current.sequence == fresh.state(caller).sequence, "Older buyer keys")
+    store.evidence.confirm(caller, asked_at=asked)
+
+
+def finish_booking(path, keeper, seller, buyer, address, offer, purchase, booking, dispute):
+    """The reservation is settled. Give the app access to its normal follow-up services."""
+    # This driver can ask the test owner directly. A nonce alone would not authenticate a remote owner.
+    confirm_buyer(seller.store, buyer.identity, lambda nonce: (nonce, buyer.keys.evidence()))
+    offer_follow_up(seller, path, offer)
+    states, returned = decisions(path, seller.identity, offer, booking,
+                                 lambda *args: buyer.ask(address, *args), dispute=dispute)
+    if returned:
+        return_due(path, seller, lose_confirmation=True)
+        check(len(book.due(path, seller.identity)) == 1, "Expected an unconfirmed refund")
+        return_due(path, seller)
+        buyer.refresh_payment(purchase)
+    reply = buyer.ask(address, "status-" + offer.service, {"booking": booking["booking"]}, new=True)
+    state = json.loads(reply.content)
+    check(state["id"] == booking["booking"], "Another booking")
+    net = check_outcome(path, seller.identity, offer, buyer, purchase, states, returned, state)
+    sale, = (s for s in seller.desk.sales() if s.charged)
+    check(sale.caller == buyer.identity and sale.operation_key == purchase.operation_key
+          and sale.charged == credit(offer.units) and sale.charged - sale.returned == net
+          and digest(sale.receipt) == digest(buyer.result(purchase).receipt), "Final receipt mismatch")
+    paid = keeper.accounts.balance(seller.identity, "test:credit")
+    left = keeper.accounts.balance(buyer.identity, "test:credit")
+    check(paid.held == left.held == credit(0) and paid.free == net and left.free == buyer.wallet.available,
+          "Final balances disagree")
+    return {"states": states, "refund": state["refund"], "net": str(net), "left": str(left.free)}
+
+
+def lose_host(root, keeper, card, offer, *, finish=False, dispute=False):
     password, buyer_key = secrets.token_urlsafe(), secrets.token_urlsafe()
     path, owner = root / "stock.db", root / "owner"
     owner.mkdir()
@@ -153,23 +196,32 @@ def lose_host(root, keeper, card, offer):
             left = keeper.accounts.balance(caller, "test:credit")
             check(left.held == paid.held == credit(0) and paid.free == sale.charged
                   and left.free == buyer.wallet.available, "Balances disagree")
-            return {"app": offer.name, "bookings": 1, "paid": str(paid.free), "left": str(left.free),
-                    "lookups": buyer.transport.seller.calls.count("lookup")}
+            result = {"app": offer.name, "bookings": 1, "paid": str(paid.free), "left": str(left.free),
+                      "lookups": buyer.transport.seller.calls.count("lookup")}
+            if finish or dispute:
+                result["outcome"] = finish_booking(path, keeper, seller, buyer, second["url"],
+                                                   offer, purchase, content, dispute)
+                check(reads == ["lookup"], "Reopened the original reservation")
+            return result
 
 
-def exercise(offer):
+def exercise(offer, *, finish=False, dispute=False):
     with TemporaryDirectory() as folder:
         root = Path(folder)
         with Agent.create(root / "bank", "keeper", passphrase=secrets.token_urlsafe()) as bank:
             keeper = RecordKeeper(name="keeper", store=bank.store, signer=bank.signer,
                                   assets={"test:credit": 2}, terms="Synthetic credits only.")
             with serve(keeper, "127.0.0.1") as card:
-                return lose_host(root, keeper, card, offer)
+                return lose_host(root, keeper, card, offer, finish=finish, dispute=dispute)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", choices=EXAMPLES, nargs="?")
+    parser.add_argument("--finish", action="store_true", help="Follow the recovered booking to its final outcome")
+    parser.add_argument("--dispute", action="store_true", help="Finish OpenWork with a disputed submission")
     args = parser.parse_args()
+    if args.dispute and args.app != TASK.name:
+        parser.error("Use --dispute with OpenWork")
     for item in [EXAMPLES[args.app]] if args.app else EXAMPLES.values():
-        print(json.dumps(exercise(item)), flush=True)
+        print(json.dumps(exercise(item, finish=args.finish, dispute=args.dispute)), flush=True)
