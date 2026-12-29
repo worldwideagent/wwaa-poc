@@ -15,12 +15,14 @@ import discovery
 from catalog import LAMP, RIDE, ROOM, TASK, evidence, nights
 from example import BUDGET, WORK, credit, decisions, exercise, offer_services, reconcile, return_due
 from relocate import confirm_buyer, read_decision
+from replacement import accounts
 from replacement import exercise as replace_seller
 from shared import exercise as shared_budget
 from wwaa import LocalNetwork, OutcomeUnknown, StillWorking
 from wwaa.errors import NoReply, NotDelivered, QuoteExpired, Unreachable
 from wwaa.mesh import MeshNode
 from wwaa.net.local import Crashed
+from wwaa.rails import Clearing
 from wwaa.standard.encoding import digest
 
 
@@ -197,6 +199,56 @@ class DirectoryPolicy(unittest.TestCase):
             with self.assertRaises(discovery.Unavailable):
                 self.choose(*results)
         self.assertEqual(self.choose(complete, complete), self.live)
+
+
+class LostReceipt(unittest.TestCase):
+    def test_the_buyer_can_finish_a_booking_when_only_it_can_reach_the_keeper(self):
+        for offer in (RIDE, ROOM, LAMP, TASK):
+            with (
+                self.subTest(app=offer.name),
+                TemporaryDirectory() as folder,
+                LocalNetwork() as net,
+                net.agent("keeper") as bank,
+            ):
+                path = Path(folder) / "book.db"
+                book.create(path)
+                buyer = net.agent("customer", limit=credit(BUDGET))
+                keeper = accounts(net, bank, buyer)
+                seller = net.agent("seller")
+                rail = Clearing(keeper.identity, net.locator("keeper"), ["test:credit"])
+                seller.desk.add_rail(rail)
+                offer_services(seller, path, offer)
+                net.drop_reply(sender="seller", to="keeper", operation="submit")
+                service = "reserve-" + offer.service
+                with self.assertRaises(OutcomeUnknown) as waiting:
+                    buyer.ask(seller, service, offer.request, wait=0)
+                key = waiting.exception.operation.operation_key
+                seller_id = seller.identity
+                original = book.lookup(path, (seller_id, buyer.identity, key), service, offer.request)
+                self.assertEqual(keeper.accounts.balance(seller_id, "test:credit").free, credit(offer.units))
+                self.assertEqual(book.count_bookings(path, seller_id), 1)
+
+                seller = net.restart("seller")
+                seller.desk.add_rail(rail)
+                offer_services(seller, path, offer)
+                net.partition(["seller"], ["keeper"])
+                net.drop_reply(sender="customer", to="seller", operation="submit")
+                buyer = net.restart("customer")
+                found, = buyer.recover(wait=0)
+                self.assertEqual((found.state, found.operation_key), ("ready", key))
+                result = buyer.result(key)
+                self.assertEqual(json.loads(result.content), original)
+                self.assertEqual(result.paid, credit(offer.units))
+                self.assertFalse(buyer.recover(wait=0))
+                balance = keeper.accounts.balance(buyer.identity, "test:credit")
+                self.assertEqual((balance.free, balance.held), (credit(BUDGET - offer.units), credit(0)))
+                self.assertEqual(buyer.wallet.available["test:credit"], balance.free)
+                self.assertEqual(keeper.accounts.balance(seller_id, "test:credit").free, result.paid)
+                self.assertEqual(net.count("submit", sender="customer", to="seller"), 1)
+                self.assertEqual(net.count("accept", sender="customer", to="seller"), 1)
+                self.assertEqual(book.count_bookings(path, seller_id), 1)
+                self.assertFalse(book.available(path, seller_id, offer))
+                self.assertFalse(buyer.open_operations())
 
 
 class SharedBudget(unittest.TestCase):
