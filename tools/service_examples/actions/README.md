@@ -132,6 +132,28 @@ an order still raises `StillOpen` because the original question was lost.
 The owner can inspect the old purchase before deciding whether to buy
 again. The new computer sends zero acceptances.
 
+### Reach the two keepers at different times
+
+```sh
+.venv/wwap/bin/python -B tools/service_examples/actions/reconnect.py --first east
+.venv/wwap/bin/python -B tools/service_examples/actions/reconnect.py --first west
+```
+
+This time each keeper starts with 10.00 test credits for the buyer.
+The replacement can reach only one keeper and its two sellers. It then
+closes, reopens its store and can reach only the other side.
+
+| First side reached | Orders confirmed before restart | Spent | Still reserved |
+| --- | --- | ---: | ---: |
+| East | OpenRide and OpenStay | 8.25 | 8.40 |
+| West | OpenMarket and OpenWork | 8.40 | 8.25 |
+
+The buyer keeps the first set of answers and refuses new orders while
+waiting for the second. Once the missing partners answer, the example
+compares all four results with inventory and checks each seller's balance.
+The buyer has 1.75 at the eastern keeper and 1.60 at the western keeper,
+with 3.35 available and nothing held across the two accounts.
+
 ## Lose the HTTPS connection after the reservation
 
 Run the reservation step alone with a real HTTPS listener on loopback.

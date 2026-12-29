@@ -35,12 +35,12 @@ class CheckedOffers:
         return reply
 
 
-def accounts(net, bank, buyer):
-    keeper = RecordKeeper(name="keeper", store=bank.store, signer=bank.signer, assets={"test:credit": 2},
-                          terms="Synthetic credits only.", endpoints=bank.endpoints, transport=net.transport("keeper"))
-    net.attach("keeper", keeper)
-    keeper.accounts.pay_in(buyer.identity, credit(BUDGET), name="initial")
-    buyer.add_account(net.locator("keeper"))
+def accounts(net, bank, buyer, *, name="keeper", units=BUDGET):
+    keeper = RecordKeeper(name=name, store=bank.store, signer=bank.signer, assets={"test:credit": 2},
+                          terms="Synthetic credits only.", endpoints=bank.endpoints, transport=net.transport(name))
+    net.attach(name, keeper)
+    keeper.accounts.pay_in(buyer.identity, credit(units), name="initial")
+    buyer.add_account(net.locator(name))
     return keeper
 
 

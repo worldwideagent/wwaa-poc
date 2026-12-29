@@ -15,6 +15,8 @@ import book
 import discovery
 from catalog import LAMP, RIDE, ROOM, TASK, evidence, nights
 from example import BUDGET, WORK, credit, decisions, exercise, offer_services, reconcile, return_due
+from reconnect import exercise as reconnect
+from reconnect import reserve_once
 from relocate import confirm_buyer, read_decision
 from replacement import accounts
 from replacement import exercise as replace_seller
@@ -271,15 +273,7 @@ class LostBuyer(unittest.TestCase):
                 seller = net.agent(offer.service)
                 seller.desk.add_rail(rail)
                 offer_services(seller, path, offer)
-                if offer == TASK:
-                    net.drop_reply(sender="customer", to=offer.service, operation="accept")
-                    net.drop_reply(sender="customer", operation="lookup", times=10)
-                    with self.assertRaises(OutcomeUnknown) as lost:
-                        request(buyer, seller, offer)
-                    key = lost.exception.operation.operation_key
-                    net.heal()
-                else:
-                    key = request(buyer, seller, offer).operation.operation_key
+                key = reserve_once(net, buyer, seller, offer)
                 bookings[key] = (seller, offer)
             self.assertEqual(len(bookings), 4)
             buyer.close()
@@ -316,6 +310,17 @@ class LostBuyer(unittest.TestCase):
                 self.assertFalse(restored.open_operations())
                 self.assertEqual(net.count("accept", sender="customer"), 4)
                 self.assertEqual(net.count("accept", sender="new"), 0)
+
+    def test_the_two_keepers_and_their_sellers_can_answer_in_either_order(self):
+        for first, spent, reserved in (("east", 825, 840), ("west", 840, 825)):
+            with self.subTest(first=first):
+                result = reconnect(first)
+                self.assertEqual(result["before_restart"], {"spent": str(credit(spent)),
+                                                             "reserved": str(credit(reserved))})
+                self.assertEqual(result["orders"], {offer.name: str(credit(offer.units))
+                                                    for offer in (RIDE, ROOM, LAMP, TASK)})
+                self.assertEqual(result["balances"], {"east": str(credit(175)), "west": str(credit(160))})
+                self.assertEqual(result["available"], str(credit(335)))
 
 
 class SharedBudget(unittest.TestCase):
