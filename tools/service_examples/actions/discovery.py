@@ -16,8 +16,8 @@ class Unavailable(Exception):
 
 def select(results, topic, service):
     """The demo requires both directories to answer for the same listing."""
-    if len(results) != 2 or any(not r.report.answers or r.contradictions for r in results):
-        raise Unavailable("Need two replies without contradictory records")
+    if len(results) != 2 or any(not r.report.answers or r.contradictions or r.incomplete for r in results):
+        raise Unavailable("Need two complete searches without contradictory records")
     records = []
     for result in results:
         choices = [item for item in (*result.records, *result.withdrawals)

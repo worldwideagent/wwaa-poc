@@ -3,6 +3,7 @@ import json
 import sqlite3
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Barrier
@@ -158,8 +159,8 @@ class DirectoryPolicy(unittest.TestCase):
                      "topics": [self.topic], "revision": "9", "withdrawn": False}
 
     @staticmethod
-    def answer(*records, answers=1, conflicts=()):
-        return SimpleNamespace(report=SimpleNamespace(answers=answers), contradictions=conflicts,
+    def answer(*records, answers=1, conflicts=(), incomplete=False):
+        return SimpleNamespace(report=SimpleNamespace(answers=answers), contradictions=conflicts, incomplete=incomplete,
                                records=[r for r in records if not r["withdrawn"]],
                                withdrawals=[r for r in records if r["withdrawn"]])
 
@@ -187,6 +188,14 @@ class DirectoryPolicy(unittest.TestCase):
             with self.assertRaises(discovery.Unavailable):
                 discovery.bind(None, selected, {})
         self.assertEqual(self.choose(gone, newer)["revision"], "11")
+
+    def test_a_partial_search_cannot_confirm_an_old_offer(self):
+        complete = self.answer(self.live)
+        partial = self.answer(self.live, incomplete=True)
+        for results in [(partial, complete), (complete, partial), (partial, partial)]:
+            with self.assertRaises(discovery.Unavailable):
+                self.choose(*results)
+        self.assertEqual(self.choose(complete, complete), self.live)
 
 
 class SharedBudget(unittest.TestCase):
@@ -234,6 +243,44 @@ class SignedActions(unittest.TestCase):
             with self.assertRaisesRegex(RuntimeError, "Wrong buyer"):
                 confirm_buyer(seller.store, buyer.identity, lambda nonce: (nonce, seller.keys.evidence()))
             confirm.assert_called_once()
+
+    def test_a_partial_search_waits_before_booking_but_does_not_erase_a_purchase(self):
+        seller = self.net.agent("seller", purposes=("mesh", "offer", "serve", "record-payment"))
+        buyer = self.net.agent("customer", limit=credit(BUDGET))
+        offer_services(seller, self.path, RIDE)
+        service = "reserve-ride"
+        routes = {seller.identity: self.net.locator(seller)}
+        with discovery.directories(self.net) as directories:
+            reader = directories.pairs[1][1]
+            find = reader.find
+
+            def partial(topic):
+                # The listing and the HTTPS lookup are real. Simulate one other unread name.
+                result = find(topic)
+                self.assertEqual(len(result.records), 1)
+                self.assertFalse(result.incomplete)
+                return replace(result, incomplete=True)
+
+            with patch.object(reader, "find", side_effect=partial):
+                with self.assertRaises(discovery.Unavailable):
+                    directories.discover(seller, buyer, RIDE, service)
+            self.assertFalse(buyer.providers())
+            self.assertFalse(buyer.history())
+            self.assertTrue(book.available(self.path, seller.identity, RIDE))
+            self.assertFalse(seller.desk.sales())
+
+            provider = discovery.bind(buyer, directories._current(), routes)
+            paid = buyer.ask(provider, service, RIDE.request)
+            directories.withdraw(seller)
+            with self.assertRaises(discovery.Unavailable):
+                discovery.bind(buyer, directories._current(), routes)
+        buyer = self.net.restart("customer")
+        again = buyer.ask(provider, service, RIDE.request)
+        self.assertTrue(again.continued)
+        self.assertEqual(again.operation.operation_key, paid.operation.operation_key)
+        self.assertEqual(again.paid, credit(RIDE.units))
+        self.assertEqual(book.count_bookings(self.path, seller.identity), 1)
+        self.assertEqual(len(seller.desk.sales()), 1)
 
     def test_seller_manifest_and_service_must_all_match_before_checkout(self):
         seller = self.net.agent("seller")
