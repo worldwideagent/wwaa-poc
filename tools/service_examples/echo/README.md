@@ -21,23 +21,21 @@ standard's export and scoring commands. This part needs no WWAP SDK.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
-git -C run/echo-spec checkout --detach fd32abe3b46630925c78e301e98879954cfca6e7
+git -C run/echo-spec checkout --detach 7c7ae5bfd91e9df322d13527d933ad2206a8a547
 export WWAP_STANDARD="$PWD/run/echo-spec/standard"
-set -- core/encoding core/digests core/signatures core/frames core/bodies core/forms \
-  core/identities core/signers core/manifests core/memories core/agreements core/reaches \
-  core/requests core/quotes core/replies core/set-aside core/lists core/balances core/conversions
-python3 "$WWAP_STANDARD/conformance.py" export "$@" > run/echo-input.json
+python3 "$WWAP_STANDARD/conformance.py" export core > run/echo-input.json
 node tools/service_examples/echo/score.mjs < run/echo-input.json > run/echo-output.json
-python3 "$WWAP_STANDARD/conformance.py" score "$@" < run/echo-output.json
+python3 "$WWAP_STANDARD/conformance.py" score core < run/echo-output.json
 node --test tools/service_examples/echo/check_price.mjs tools/service_examples/echo/check_balance.mjs \
   tools/service_examples/echo/check_lists.mjs tools/service_examples/echo/check_returns.mjs \
   tools/service_examples/echo/check_bodies.mjs tools/service_examples/echo/check_offer.mjs \
   tools/service_examples/echo/check_extension.mjs tools/service_examples/echo/check_forms.mjs \
-  tools/service_examples/echo/check_authority.mjs tools/service_examples/echo/check_memories.mjs
+  tools/service_examples/echo/check_authority.mjs tools/service_examples/echo/check_memories.mjs \
+  tools/service_examples/echo/check_decisions.mjs
 ```
 
-Expect 727 passes across 19 groups. [The reader](score.mjs)
-uses [the byte operations](bytes.mjs) used for the live call. The live
+Expect 928 passes across all 21 Core groups. [The reader](score.mjs)
+shares [the byte operations](bytes.mjs) with the live caller. The live
 buyer reads the frame operation registry and Core record schema. The
 offline body checks also read the body schema and error registry.
 The form checks add the bindings, extensions and signature suite registries.
@@ -96,10 +94,31 @@ an answer to a fresh question asked at a later instant. If it asked at
 10:00:01 and got the answer at 10:00:30, that information is already
 29 seconds old.
 
+## Check a purchase over time
+
+The [provider](provider.mjs) and a separate [record keeper](keeper.mjs)
+both decide what happened to the same acceptance. They use the
+[same checks](decision.mjs) for the quote, price and spending limit.
+Each exercise starts with empty books and assumes the evidence has
+already been verified.
+
+- The provider counts delivery time from the first acceptance. A retry
+  cannot restart it. Without a saved answer or an outstanding effect
+  the operation fails at the deadline and the provider releases its hold.
+- A separate keeper counts from the expiry of the acceptance. A signed
+  answer can ask for zero and release the whole hold. That still records
+  an accepted purchase. A refusal would release the same amount but tell
+  the buyer something different.
+
+The [tests](check_decisions.mjs) cross midnight, compare exact balances
+beyond the range of safe JavaScript numbers and interrupt a keeper before
+it confirms its decision. Maps here stand in for durable records. Passing
+these offline cases does not turn the live echo caller into a payment service.
+
 ## Check who agreed to a change
 
 The [extension checks](extension.mjs) separate two questions in
-[WIR-005](https://github.com/worldwideagent/wwaa-spec/blob/fd32abe3b46630925c78e301e98879954cfca6e7/standard/core.md#32-extensions).
+[WIR-005](https://github.com/worldwideagent/wwaa-spec/blob/7c7ae5bfd91e9df322d13527d933ad2206a8a547/standard/core.md#32-extensions).
 
 - Where does the change apply? A receipt can fall under the extension
   because it names this purchase. A list of open operations cannot,
