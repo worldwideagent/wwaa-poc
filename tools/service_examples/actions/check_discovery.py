@@ -12,6 +12,7 @@ import book
 import discovery
 from catalog import EXAMPLES
 from check_buyer import run_buyer
+from check_status import check_history
 from example import credit, offer_services, reconcile
 from live import serve, until_exit
 from wwaa import Agent, LocalNetwork
@@ -39,8 +40,8 @@ def lose_reply(store, password, path, offer, port, pipe):
 
 class Discovery(unittest.TestCase):
     def exchange(self, offer):
-        with TemporaryDirectory() as work, LocalNetwork() as net, discovery.directories(net) as directories:
-            root = Path(work)
+        root = Path(self.enterContext(TemporaryDirectory()))
+        with LocalNetwork() as net, discovery.directories(net) as directories:
             store, path = root / "seller", root / "book.db"
             book.create(path)
             password = secrets.token_urlsafe()
@@ -148,6 +149,12 @@ class Discovery(unittest.TestCase):
             self.assertEqual(replay.returncode, 0, replay.stderr)
             self.assertEqual(json.loads(replay.stdout), {**result, "from": "disk"})
             self.assertEqual(pending.read_bytes(), original)
+
+        # The directories are gone. The seller now offers only follow-up services.
+        mark = (root / "listing-mark").read_bytes()
+        check_history(self, root, path, password, offer, order, result)
+        self.assertEqual((root / "listing-mark").read_bytes(), mark)
+        self.assertEqual(pending.read_bytes(), original)
 
     def test_ride(self):
         self.exchange(EXAMPLES["OpenRide"])
