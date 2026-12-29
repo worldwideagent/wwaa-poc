@@ -23,7 +23,7 @@ export function limits(payees, amounts) {
   return allowed;
 }
 
-function receiptError(quote, row, allowed) {
+export function receiptError(quote, row, allowed) {
   if (row.issuer !== quote.record_keeper || row.provider !== quote.issuer || row.rail !== quote.rail)
     return mismatch;
   const amounts = [row.charged, row.returned, row.still_chargeable];

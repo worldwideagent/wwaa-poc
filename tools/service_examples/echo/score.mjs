@@ -6,6 +6,8 @@ import { reply } from './replies.mjs';
 import { requestError, quoteError, convert } from './offer.mjs';
 import { agreement, reach } from './extension.mjs';
 import { memories } from './memories.mjs';
+import { provider } from './provider.mjs';
+import { keeper } from './keeper.mjs';
 import { bytes, encode, readObject, hash, raw, payload, keyId, unframe, good } from './bytes.mjs';
 const inputs = JSON.parse(fs.readFileSync(0));
 // The live caller and earlier groups need no message schema or error registry.
@@ -21,6 +23,8 @@ const checked = (error) => error ? { error } : { accepted: true };
 const read = {
   'core/identities': (c) => identities(c, inputs['core/identities'].records),
   'core/memories': memories,
+  'core/operations': (c) => provider(c, inputs['core/operations'].records),
+  'core/record-keepers': (c) => keeper(c, inputs['core/record-keepers'].records),
   'core/manifests': (c) => authority.manifest(c, inputs['core/manifests'].records),
   'core/signers': (c) => authority.signer(c, inputs['core/signers'].records),
   'core/forms': formReader,
