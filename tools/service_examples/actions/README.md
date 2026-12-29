@@ -43,7 +43,7 @@ These checks ran on Node.js 26.3.0 with the key types listed in the
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/booking-spec
-git -C run/booking-spec checkout --detach 79d28c7cb31ecad77d957119f95ec3a18a248fc5
+git -C run/booking-spec checkout --detach fd32abe3b46630925c78e301e98879954cfca6e7
 export WWAP_STANDARD="$PWD/run/booking-spec/standard"
 node --test tools/service_examples/actions/check_buyer.mjs
 .venv/wwap/bin/python -B tools/service_examples/actions/check_buyer.py -v

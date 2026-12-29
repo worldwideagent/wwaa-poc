@@ -21,10 +21,10 @@ standard's export and scoring commands. This part needs no WWAP SDK.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
-git -C run/echo-spec checkout --detach 79d28c7cb31ecad77d957119f95ec3a18a248fc5
+git -C run/echo-spec checkout --detach fd32abe3b46630925c78e301e98879954cfca6e7
 export WWAP_STANDARD="$PWD/run/echo-spec/standard"
 set -- core/encoding core/digests core/signatures core/frames core/bodies core/forms \
-  core/identities core/signers core/manifests core/agreements core/reaches \
+  core/identities core/signers core/manifests core/memories core/agreements core/reaches \
   core/requests core/quotes core/replies core/set-aside core/lists core/balances core/conversions
 python3 "$WWAP_STANDARD/conformance.py" export "$@" > run/echo-input.json
 node tools/service_examples/echo/score.mjs < run/echo-input.json > run/echo-output.json
@@ -33,10 +33,10 @@ node --test tools/service_examples/echo/check_price.mjs tools/service_examples/e
   tools/service_examples/echo/check_lists.mjs tools/service_examples/echo/check_returns.mjs \
   tools/service_examples/echo/check_bodies.mjs tools/service_examples/echo/check_offer.mjs \
   tools/service_examples/echo/check_extension.mjs tools/service_examples/echo/check_forms.mjs \
-  tools/service_examples/echo/check_authority.mjs
+  tools/service_examples/echo/check_authority.mjs tools/service_examples/echo/check_memories.mjs
 ```
 
-Expect 702 passes across 18 groups. [The reader](score.mjs)
+Expect 727 passes across 19 groups. [The reader](score.mjs)
 uses [the byte operations](bytes.mjs) used for the live call. The live
 buyer reads the frame operation registry and Core record schema. The
 offline body checks also read the body schema and error registry.
@@ -82,10 +82,24 @@ one decision per case. A real verifier must also keep the evidence and
 its highest verified sequence across restarts. The live caller continues
 to require the directly signed records described below.
 
+## Check a grant after a restart
+
+The [memory exercise](memories.mjs) starts with verified records for one
+identity. Each of the 25 scenarios describes the records a reader receives,
+the space it has for revocations and when someone tries to use a grant.
+Labels stand for exact grants here. Real key changes name their digests.
+
+Suppose a verifier restores a backup at 10:00:00. Even an answer arriving
+at 10:00:30 could be for a question it asked before the restore. It keeps
+reporting `as-of` and answers a spending request with `BUSY` until it has
+an answer to a fresh question asked at a later instant. If it asked at
+10:00:01 and got the answer at 10:00:30, that information is already
+29 seconds old.
+
 ## Check who agreed to a change
 
 The [extension checks](extension.mjs) separate two questions in
-[WIR-005](https://github.com/worldwideagent/wwaa-spec/blob/79d28c7cb31ecad77d957119f95ec3a18a248fc5/standard/core.md#32-extensions).
+[WIR-005](https://github.com/worldwideagent/wwaa-spec/blob/fd32abe3b46630925c78e301e98879954cfca6e7/standard/core.md#32-extensions).
 
 - Where does the change apply? A receipt can fall under the extension
   because it names this purchase. A list of open operations cannot,
