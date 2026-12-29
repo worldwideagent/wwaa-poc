@@ -47,13 +47,19 @@ inventory database. The buyer uses `ask` under a standing limit. Calling
 | --- | ---: |
 | Ride, stay and lamp reserved with all three replies lost, then buyer restarted | 1.00 |
 | Three lookups confirm those charges | 1.00 |
-| Stay cancelled and refunded at the keeper, buyer still has the old receipt | 1.00 |
+| Keeper refunds the stay, seller restarts before recording confirmation | 1.00 |
+| Seller confirms the refund, buyer loses the lookup reply and restarts | 1.00 |
 | Buyer refreshes the payment and sees the refund | 6.00 |
 | One job booked for exactly the available amount | 0.00 |
 | Ride completed, lamp returned and work approved | 2.40 |
 | Same run with a dispute and a full refund for the job | 8.40 |
 
-Both attempts to book the job before the refresh require approval. No job
+After reopening its database the stay seller finds one refund due. It
+retries the same return. The keeper still has 6.00 available for the buyer.
+The buyer reopens its own store after a lost lookup reply and still sees
+the original charge. Only the next lookup changes the buyer's balance.
+
+Both attempts to book the job before the successful refresh require approval. No job
 acceptance reaches the seller until the buyer has the new receipt. This
 spending policy belongs to the buyer. The apps decide which reservations
 to cancel or refund.

@@ -35,6 +35,15 @@ def check_limit(buyer, seller, net, path):
     check(book.count_bookings(path, seller.identity) == 0, "The job started too early")
 
 
+def lose_refresh(net, buyer, key):
+    net.drop_reply(sender="buyer", to="bank", operation="lookup")
+    try:
+        buyer.refresh_payment(key)
+    except NoReply:
+        return net.restart("buyer")
+    raise RuntimeError("Expected a lost payment reply")
+
+
 def exercise(*, dispute=False):
     with TemporaryDirectory() as folder, LocalNetwork() as net:
         buyer = net.agent("buyer", limit=credit(LIMIT))
@@ -91,23 +100,37 @@ def exercise(*, dispute=False):
         check(not buyer.open_operations(), "A lookup left an unknown booking")
 
         def finish(offer):
+            nonlocal buyer
             path, seller, paid = paths[offer.service], sellers[offer.service], bookings[offer.service]
+            key = paid.operation.operation_key
             states, refund = decisions(path, seller.identity, offer, json.loads(paid.content),
                                        lambda *args: buyer.ask(seller, *args), dispute=dispute and offer == TASK)
             if refund:
                 return_due(path, seller, lose_confirmation=True)
+                if offer == ROOM:
+                    seller = seller_for(offer, reopen=True)
+                    pending, = book.due(path, seller.identity)
+                    check(pending["purchase"] == key, "Lost the outstanding refund")
+                    free = keeper.accounts.balance(buyer.identity, "test:credit").free
+                    check(free == credit(TASK.units), "The keeper did not return the stay price")
+                    available["seller_restarted"] = str(buyer.wallet.available["test:credit"])
                 return_due(path, seller)
                 check(not book.due(path, seller.identity), "Refund still pending")
                 if offer == ROOM:
-                    # The keeper has returned the credits. The buyer still has the old receipt.
+                    # Reopen with only the last receipt the buyer actually received.
+                    buyer = lose_refresh(net, buyer, key)
+                    check(buyer.result(key).paid == credit(offer.units), "Lost the old receipt")
                     before = buyer.wallet.available["test:credit"]
                     check(before == credit(LIMIT - total), "Released an unobserved refund")
-                    check(keeper.accounts.balance(buyer.identity, "test:credit").free == before + credit(offer.units),
-                          "The keeper did not return the stay price exactly once")
+                    check(keeper.accounts.balance(buyer.identity, "test:credit").free == free,
+                          "Retrying the refund changed the balance")
                     available["before_refresh"] = str(before)
                     check_limit(buyer, sellers[TASK.service], net, paths[TASK.service])
-                buyer.refresh_payment(paid.operation)
-            result = buyer.result(paid.operation)
+                buyer.refresh_payment(key)
+            result = buyer.result(key)
+            reservations = [sale.operation_key for sale in seller.desk.sales()
+                            if sale.service_id == "reserve-" + offer.service]
+            check(reservations == [key], "Expected only the original purchase")
             check(result.receipt["issuer"] == keeper.identity, "Unexpected record keeper")
             net_cost = result.paid
             check(net_cost == credit(0 if refund else offer.units), "Unexpected net cost")
