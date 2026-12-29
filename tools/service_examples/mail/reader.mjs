@@ -1,38 +1,12 @@
 // Temporary loopback fixture. This folder contains a test signing key.
 import assert from 'node:assert/strict';
 import { createPrivateKey } from 'node:crypto';
-import { once } from 'node:events';
 import { existsSync, readFileSync } from 'node:fs';
-import { Agent } from 'node:https';
 import { join } from 'node:path';
-import { connect } from 'node:tls';
-import { binding } from '../echo/binding.mjs';
-import { check, digest, encode, first, now, raw, readObject } from '../echo/bytes.mjs';
+import { check, digest, encode, first, now, readObject } from '../echo/bytes.mjs';
 import { command, save } from '../echo/caller.mjs';
+import { post } from '../mesh.mjs';
 import { confirmation, delivered, read, receive } from './inbox.mjs';
-
-async function post({ address, pins }, op, body) {
-  const host = '127.0.0.1';
-  assert.match(address, /^https:\/\/127\.0\.0\.1:[1-9][0-9]{0,4}$/);
-  const port = Number(new URL(address).port || 443);
-  assert(Array.isArray(pins) && pins.length);
-  // MSH-009. Authenticate this connection using the invited public key.
-  // Only hand the socket to HTTPS once its pin matches.
-  const socket = connect({ host, port, minVersion: 'TLSv1.3', rejectUnauthorized: false, ALPNProtocols: ['http/1.1'] });
-  const agent = new Agent({ keepAlive: false, maxCachedSessions: 0 });
-  try {
-    socket.setTimeout(15000, () => socket.destroy(new Error('office timeout')));
-    await once(socket, 'secureConnect');
-    const spki = socket.getPeerX509Certificate().publicKey.export({ format: 'der', type: 'spki' });
-    assert(pins.includes(raw(spki)), 'office pin');
-    console.error(socket.getProtocol(), socket.getEphemeralKeyInfo()?.name ?? 'unknown key agreement');
-    agent.createConnection = () => socket;
-    return await binding('https').send({ host, port, agent }, op, encode(body));
-  } finally {
-    agent.destroy();
-    socket.destroy();
-  }
-}
 
 async function run(dir, action, room) {
   const load = (file) => readObject(readFileSync(join(dir, file)));

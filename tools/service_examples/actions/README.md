@@ -18,7 +18,7 @@ From the proof-of-concept repository root use Python 3.11 or later with SQLite 3
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa.git run/wwap-sdk
-git -C run/wwap-sdk checkout --detach 8939f37bedd65c8e1a0fb6243a1d1b043412554c
+git -C run/wwap-sdk checkout --detach 623e57f5ebf5283d777b73808402d90e4a1888c0
 python3 -m venv .venv/wwap
 .venv/wwap/bin/python -m pip install ./run/wwap-sdk/wwaa
 .venv/wwap/bin/python -I run/wwap-sdk/scripts/check_installed_draft.py
@@ -43,7 +43,7 @@ These checks ran on Node.js 26.3.0 with the key types listed in the
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/booking-spec
-git -C run/booking-spec checkout --detach fd32abe3b46630925c78e301e98879954cfca6e7
+git -C run/booking-spec checkout --detach 9426beced304affb386e70ec214adddb1773c7ba
 export WWAP_STANDARD="$PWD/run/booking-spec/standard"
 node --test tools/service_examples/actions/check_buyer.mjs
 .venv/wwap/bin/python -B tools/service_examples/actions/check_buyer.py -v
@@ -83,33 +83,54 @@ test key and has no backup.
 
 ## Book from a directory listing
 
-After the setup above, try all four apps with private directories and a
-seller on loopback HTTPS.
+Try OpenRide, OpenStay, OpenMarket and OpenWork with the setup above.
+The [JavaScript reader](directory.mjs) uses one more public file, the
+Mesh schema. It shares the [pinned HTTPS connection and reply checks](../mesh.mjs)
+with the [mailbox example](../mail/README.md).
 
 ```sh
+node --test tools/service_examples/actions/check_directory.mjs
 .venv/wwap/bin/python -B tools/service_examples/actions/check_discovery.py -v
 ```
 
-1. The Python [directory readers](discovery.py) verify the listings and
-   choose the latest revision. An open action supplies three local order
-   fields, `provider`, `service` and `manifest`. The last is the digest of
-   the signed manifest. The buyer chooses its own request and limit. The
-   test driver supplies the local port and trust root separately.
+1. The driver gives the buyer two trusted directory identities, their
+   loopback addresses and pins, and the seller and service to look for.
+   JavaScript asks both directories directly. It checks each directory's
+   signature on the reply and the seller's on the listing. The
+   [Python readers](discovery.py) must independently choose the same
+   listing. The buyer takes `provider`, `service` and `manifest` from
+   the open action and supplies its own request and limit.
 2. The seller changes address. The JavaScript buyer checks the new signed
    manifest against the old listing and stops before asking for a quote.
    With a new listing it can book. The worker and seller exit before the
    buyer gets its reply.
-3. The seller reconciles the reservation and withdraws the listing. One
-   directory still shows the older offer. The withdrawal wins, so the
-   search cannot start a new purchase. It does not cancel the booking.
+3. The seller reconciles the reservation and withdraws the listing.
+   Both readers check while one directory still shows the old offer,
+   then again when both have the change. The withdrawal wins both
+   times. The original reservation still stands.
 4. The buyer keeps the original manifest digest with its saved purchase.
    Replacing or removing it stops recovery before any network call. With
    the original order, the buyer makes one lookup, verifies the receipt and
    checks it again offline.
 
-A direct invitation can omit `manifest`. This extra check is a local
-choice. The JavaScript buyer checks Core records, and relies on the Python
-readers for Mesh. A directory cannot promise that stock is still available.
+Each directory also signs a listing it calls `policy`. The Python
+reader asks for listings at that directory's identity key and checks
+the issuer, listing name and summary. The name is a local choice. An
+empty response would leave the policy unknown.
+
+The example expects one listing on a dedicated topic, two distinct
+directories and one initial key per identity. It uses one private folder
+per order. The file `listing-mark` remembers the highest verified revision.
+Older replies cannot reopen a withdrawal. Two conflicting listings at the
+same revision block a new order until a higher revision arrives.
+
+When a directory replies `BUSY` with a delay of up to ten seconds, the
+reader waits that long and makes a fresh question. It retries at most
+twice per directory. This applies only to finding the offer. It never
+repeats a purchase.
+
+These are local choices. A direct invitation can omit `manifest`. A
+directory cannot promise that stock is still available.
 
 ## Check a later payment
 

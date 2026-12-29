@@ -16,8 +16,9 @@ For a purchase after discovery, try the [four booking and recovery examples](act
 For a caller in another language, try [a free echo in JavaScript](echo/README.md).
 You can also [buy a reservation from JavaScript](actions/README.md#book-from-javascript)
 and recover it after both the worker and the Python seller exit.
-The caller uses only Node.js and public files from the Core draft. The Python
-SDK plays the seller in the live exchange.
+To start with an advertised service, [ask two directories](actions/README.md#book-from-a-directory-listing).
+The JavaScript caller uses Node.js and public schemas and registries. The
+Python SDK runs the directories and seller in the live exchange.
 
 To receive a public listing while the publisher is offline, try the
 [JavaScript mailbox reader](mail/README.md). It saves a verified answer

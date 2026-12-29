@@ -15,12 +15,12 @@ uses a separate SDK environment to run the publisher and mailbox.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-spec.git run/mail-spec
-git -C run/mail-spec checkout --detach 6c8db68b80a6484104167b4a75cd561926803908
+git -C run/mail-spec checkout --detach 9426beced304affb386e70ec214adddb1773c7ba
 export WWAP_STANDARD="$PWD/run/mail-spec/standard"
 node --test tools/service_examples/mail/check_inbox.mjs
 
 git clone https://github.com/worldwideagent/wwaa.git run/mail-sdk
-git -C run/mail-sdk checkout --detach 20cb24dacb0c088a4a139a535ca53e94fd2d8058
+git -C run/mail-sdk checkout --detach 623e57f5ebf5283d777b73808402d90e4a1888c0
 python3 -m venv .venv/mail
 .venv/mail/bin/python -m pip install ./run/mail-sdk/wwaa
 .venv/mail/bin/python -B tools/service_examples/mail/check_reader.py -v
