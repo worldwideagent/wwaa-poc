@@ -18,7 +18,7 @@ From the proof-of-concept repository root use Python 3.11 or later with SQLite 3
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa.git run/wwap-sdk
-git -C run/wwap-sdk checkout --detach 45b6457bd1b79df65271234d783f23dee60139bf
+git -C run/wwap-sdk checkout --detach 774a4073c00dc5e0ca3766ace983fb8325d938e9
 python3 -m venv .venv/wwap
 .venv/wwap/bin/python -m pip install ./run/wwap-sdk/wwaa
 .venv/wwap/bin/python -I run/wwap-sdk/scripts/check_installed_draft.py
@@ -209,11 +209,17 @@ opens two temporary HTTPS listeners on 127.0.0.1. Nothing joins a public mesh.
 
 ## Reopen a slot without repeating an old order
 
-Run the eight cases in the reopening test with the same environment.
+Run the twelve cases in the reopening tests with the same environment.
 
 ```sh
 .venv/wwap/bin/python -B tools/service_examples/actions/check_actions.py -v Reopening
 ```
+
+In each app, both readers have an earlier offer on disk. They learn of the
+withdrawal through HTTPS and restart with both directories offline.
+They still show the withdrawal. The buyer can recover the original booking
+and its contents, but a new booking needs two fresh searches. Check that
+there was only one acceptance and one reservation.
 
 A completed ride, cancelled stay, returned lamp or refunded work dispute
 releases capacity. The old listing remains withdrawn until the seller
