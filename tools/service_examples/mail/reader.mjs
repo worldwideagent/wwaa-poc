@@ -9,7 +9,7 @@ import { connect } from 'node:tls';
 import { binding } from '../echo/binding.mjs';
 import { check, digest, encode, first, now, raw, readObject } from '../echo/bytes.mjs';
 import { command, save } from '../echo/caller.mjs';
-import { confirmation, delivered, question, read } from './inbox.mjs';
+import { confirmation, delivered, read, receive } from './inbox.mjs';
 
 async function post({ address, pins }, op, body) {
   const host = '127.0.0.1';
@@ -34,7 +34,7 @@ async function post({ address, pins }, op, body) {
   }
 }
 
-async function run(dir, action) {
+async function run(dir, action, room) {
   const load = (file) => readObject(readFileSync(join(dir, file)));
   if (action === 'create') {
     const { identity, privateKey } = first();
@@ -45,11 +45,9 @@ async function run(dir, action) {
   const owner = { identity, privateKey: createPrivateKey(pem) };
   const invite = load('invitation');
   if (action === 'read') {
-    const request = question(owner, invite);
-    const { record } = request;
-    const reply = await post(invite, 'find', request);
-    const checked = now();
-    const item = read(record, reply, invite.publisher, checked);
+    const { record, reply, checked, item } = await receive(
+      owner, invite, request => post(invite, 'find', request), room === undefined ? undefined : Number(room),
+    );
     if (!item) return { empty: true };
     // Keep the original signed answer. Repeated reads cannot replace it.
     if (!existsSync(join(dir, 'delivery'))) {
