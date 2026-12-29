@@ -112,6 +112,15 @@ node --test tools/service_examples/actions/check_directory.mjs
    Replacing or removing it stops recovery before any network call. With
    the original order, the buyer makes one lookup, verifies the receipt and
    checks it again offline.
+5. Both directories shut down. The seller reopens with only the services
+   for existing orders. The same buyer follows the ride to completion,
+   cancels the stay, returns the shipped lamp or disputes the submitted
+   work. A lost status reply is still recoverable after the state changes.
+   A new question gets the later state.
+6. In the three refund cases, the signed payment shows the return while
+   the seller's own record still says `due`. The seller reconciles it.
+   With everyone offline, the buyer checks each saved answer and the
+   final balance. The original order and withdrawal mark stay intact.
 
 Each directory also signs a listing it calls `policy`. The Python
 reader asks for listings at that directory's identity key and checks
