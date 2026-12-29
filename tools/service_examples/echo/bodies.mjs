@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { bytes, digest, raw } from './bytes.mjs';
 import { standard } from './standard.mjs';
+import { shapeReader } from './shape.mjs';
 
 const bodies = standard('schemas/bodies.schema.json').$defs;
 const core = standard('schemas/core.schema.json').$defs;
@@ -10,43 +11,8 @@ const codes = new Set(
 );
 const object = (x) => x !== null && typeof x === 'object' && !Array.isArray(x);
 
-// Only the forms used by bodies.schema.json. Embedded records are objects here.
-function shape(schema, value) {
-  if (schema.$ref) {
-    const key = schema.$ref.split('/').at(-1);
-    return shape(bodies[key] ?? core[key], value);
-  }
-  if (schema.anyOf) return schema.anyOf.some((part) => shape(part, value));
-  switch (schema.type) {
-    case 'null':
-      return value === null;
-    case 'object':
-      if (!object(value)) return false;
-      if (!schema.properties) return true;
-      return (
-        schema.required.every((k) => Object.hasOwn(value, k)) &&
-        Object.entries(value).every(([k, v]) =>
-          Object.hasOwn(schema.properties, k) ? shape(schema.properties[k], v) : schema.additionalProperties !== false
-        )
-      );
-    case 'array':
-      return (
-        Array.isArray(value) && value.length >= schema.minItems && value.length <= schema.maxItems &&
-        (!schema.uniqueItems || new Set(value).size === value.length) &&
-        value.every((v) => shape(schema.items, v))
-      );
-    case 'string':
-      return (
-        typeof value === 'string' &&
-        (!schema.maxLength || value.length <= schema.maxLength || [...value].length <= schema.maxLength) &&
-        (!schema.pattern || new RegExp(schema.pattern).test(value))
-      );
-    case 'integer':
-      return Number.isSafeInteger(value) && value >= schema.minimum && value <= schema.maximum;
-    default:
-      throw Error('Unexpected message schema');
-  }
-}
+// Embedded records need only be objects at this stage.
+const shape = shapeReader({ ...core, ...bodies });
 
 function problem(body) {
   assert(shape(bodies['body.error'], body));

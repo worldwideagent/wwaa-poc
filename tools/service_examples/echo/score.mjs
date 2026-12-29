@@ -9,12 +9,14 @@ import { bytes, encode, readObject, hash, raw, payload, keyId, unframe, good } f
 const inputs = JSON.parse(fs.readFileSync(0));
 // The live caller and earlier groups need no message schema or error registry.
 const bodyReader = inputs['core/bodies'] && (await import('./bodies.mjs')).checkBody;
+const formReader = inputs['core/forms'] && (await import('./forms.mjs')).form;
 function otherName(c) {
   const other = 'test-shake256-512';
   return c.algorithms?.includes(other) ? (row) => hash(payload(row), other) : undefined;
 }
 const checked = (error) => error ? { error } : { accepted: true };
 const read = {
+  'core/forms': formReader,
   'core/agreements': agreement,
   'core/reaches': reach,
   'core/requests': (c) => {
