@@ -69,6 +69,17 @@ class Decision(unittest.TestCase):
 
             change.write_text(json.dumps(choice))
             child = folder / "decision"
+            if offer == TASK:
+                # A digest supplied by the seller cannot stand in for the file the buyer reviewed.
+                submission = folder / "submission"
+                submission.write_bytes(WORK + b"!")
+                with Agent.open(store, passphrase=password) as seller, serve(seller, "127.0.0.1") as address:
+                    offer_follow_up(seller, path, offer)
+                    mismatch = run_buyer(folder, address, order, "manage")
+                    self.assertNotEqual(mismatch.returncode, 0)
+                    self.assertFalse(child.exists())
+                    self.assertEqual(len(seller.desk.sales()), 1)
+                submission.write_bytes(WORK)
             with until_exit(interrupt, store, password, path, offer) as invitation:
                 run = run_buyer(folder, invitation, order, "manage")
                 self.assertNotEqual(run.returncode, 0)
@@ -76,6 +87,9 @@ class Decision(unittest.TestCase):
                 self.assertFalse((child / "result").exists())
             pending = (child / "pending").read_bytes()
             self.assertNotIn("pem", json.loads(pending))
+            if offer == TASK:
+                # The signed choice is enough to look up the lost reply.
+                submission.unlink()
 
             with Agent.open(store, passphrase=password) as seller:
                 sales = {s.operation_key: s for s in seller.desk.sales()}

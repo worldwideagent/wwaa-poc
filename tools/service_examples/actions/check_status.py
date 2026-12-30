@@ -79,6 +79,7 @@ def check_history(case, folder, path, password, offer, order, paid, *, complete_
         elif offer == TASK:
             submitted = read("submitted", proof=sha256(WORK).hexdigest())
             proof = submitted["proof"]
+            (folder / "submission").write_bytes(WORK)
             case.assertEqual(decide("dispute", proof), "disputed")
             read("disputed", proof=proof)
             book.fulfil(path, provider, booking, "grant-refund")

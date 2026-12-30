@@ -226,9 +226,15 @@ checks the payment on the original purchase separately.
 
 The test driver writes `choice.json` beside the original order and passes
 `manage` to the JavaScript buyer. A choice names the saved `booking`
-and a customer `action`. For work it also supplies `proof`, the lowercase
-SHA-256 digest in hexadecimal of the submission the customer reviewed.
-The seller checks the digest and the identity that owns the booking.
+and a customer `action`.
+
+For OpenWork, the customer saves the file they reviewed as `submission`
+beside `choice.json`. Before approving or disputing the work, the buyer
+compares the file's SHA-256 digest in lowercase hexadecimal with `proof`
+in the choice. A difference of one byte stops the decision. Only the
+digest goes to the seller, who checks it against the submitted work
+and checks who owns the booking. The file can be offline when the
+buyer looks up a lost reply.
 
 This example permits one customer decision per purchase. It uses a new
 operation key, the same buyer key, and a price of zero. Its files go in
