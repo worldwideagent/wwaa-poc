@@ -11,7 +11,7 @@ The same search works for four kinds of service. The names and previews are loca
 | OpenMarket | `market.stock` | Four lamps in stock |
 | OpenWork | `work.availability` | Six hours of illustration work |
 
-For a purchase after discovery, try the [four booking and recovery examples](actions/README.md). Use a known seller or add `--mesh` to check two temporary directories. The booking examples use a separately installed draft SDK.
+For a purchase after discovery, follow the [WWAP setup](WWAP.md) and try the [four booking and recovery examples](actions/README.md). Use a known seller or add `--mesh` to check two temporary directories. The earlier preview below has its own setup.
 
 For a caller in another language, try [a free echo in JavaScript](echo/README.md).
 You can also [buy a reservation from JavaScript](actions/README.md#book-from-javascript)

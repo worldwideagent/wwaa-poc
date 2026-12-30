@@ -7,7 +7,7 @@ import sys
 from contextlib import contextmanager
 from pathlib import Path
 
-from catalog import BY_SERVICE, CUSTOMER, FULFIL, RETURN_PAYMENT, evidence, releases
+from catalog import BY_SERVICE, CUSTOMER, FULFIL, evidence, refund_units, releases
 
 LOST = 73
 REFUSED = 3
@@ -95,10 +95,17 @@ def _reserve(db, scope, offer, request):
     return {"booking": reference, "state": offer.initial, "details": request}
 
 
+# Read the agreed terms, even when the offer has changed or disappeared.
+RESERVATIONS = """
+    SELECT b.*, d.request FROM bookings b JOIN decisions d
+    ON (d.provider,d.customer,d.operation) = (b.provider,b.customer,b.purchase)
+"""
+
+
 def _booking(db, provider, reference):
     if not isinstance(reference, str):
         raise Declined("Unknown booking")
-    row = db.execute("SELECT * FROM bookings WHERE provider=? AND id=?", (provider, reference)).fetchone()
+    row = db.execute(RESERVATIONS + " WHERE b.provider=? AND b.id=?", (provider, reference)).fetchone()
     if row is None:
         raise Declined("Unknown booking")
     return row
@@ -115,8 +122,9 @@ def _advance(db, row, action, steps, proof=None):
     if action in ("approve", "dispute") and row["proof"] != proof:
         raise Declined("The decision must identify the submitted work")
     proof = proof if action == "submit" else row["proof"]
+    target = refund_units(row["service"], new, json.loads(row["request"]))
     db.execute("UPDATE bookings SET state=?, proof=?, refund=? WHERE id=?",
-               (new, proof, "due" if new in RETURN_PAYMENT else "none", row["id"]))
+               (new, proof, "none" if target == 0 else "due", row["id"]))
     if releases(row["service"], new):
         db.execute("DELETE FROM occupied WHERE booking=?", (row["id"],))
     return {"booking": row["id"], "state": new, "proof": proof}
@@ -166,7 +174,7 @@ def status(path, provider, customer, service, reference):
 
 def due(path, provider):
     with connection(path) as db:
-        return db.execute("SELECT * FROM bookings WHERE provider=? AND refund='due'", (provider,)).fetchall()
+        return db.execute(RESERVATIONS + " WHERE b.provider=? AND b.refund='due'", (provider,)).fetchall()
 
 
 def confirmed(path, provider, reference):

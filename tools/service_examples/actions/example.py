@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 import book
 import discovery
-from catalog import EXAMPLES, LAMP, RIDE, ROOM, TASK, evidence, releases
+from catalog import EXAMPLES, LAMP, RIDE, ROOM, TASK, evidence, refund_units, releases
 from wwaa import Context, LocalNetwork, Money, OutcomeUnknown, StillWorking
 from wwaa.errors import NoReply, Unreachable
 from wwaa.net.local import Crashed
@@ -108,12 +108,15 @@ def reconcile(path, seller, sale, request):
 def return_due(path, seller, *, lose_confirmation=False):
     """The signed return target is cumulative. A crash can leave the same target outstanding."""
     for row in book.due(path, seller.identity):
-        sale = seller.desk.refund(row["customer"], row["purchase"])
+        units = refund_units(row["service"], row["state"], json.loads(row["request"]))
+        total = None if units is None else credit(units)
+        sale = seller.desk.refund(row["customer"], row["purchase"], total=total)
         if lose_confirmation:
             return
         # Use the recorded sale even if the listing has vanished or its price changed.
         if (sale.service_id == "reserve-" + row["service"] and sale.charged
-                and sale.charged == sale.returned == sale.price and not sale.to_return):
+                and sale.charged == sale.price and sale.returned == (sale.price if total is None else total)
+                and not sale.to_return):
             book.confirmed(path, seller.identity, row["id"])
 
 
@@ -158,7 +161,7 @@ def reserve_after_loss(net, path, offer, directories=None):
     return seller, buyer, received, observed
 
 
-def decisions(path, provider, offer, booking, ask, *, dispute=False):
+def decisions(path, provider, offer, booking, ask, *, dispute=False, complete_stay=False):
     """Provider steps happen locally. The buyer sends only customer requests."""
     reference = booking["booking"]
     states = [booking["state"]]
@@ -180,6 +183,9 @@ def decisions(path, provider, offer, booking, ask, *, dispute=False):
     if offer == RIDE:
         operator("pickup")
         operator("finish")
+    elif offer == ROOM and complete_stay:
+        operator("check-in")
+        operator("check-out")
     elif offer == ROOM:
         customer("cancel")
     elif offer == LAMP:
@@ -194,8 +200,8 @@ def decisions(path, provider, offer, booking, ask, *, dispute=False):
         if dispute:
             operator("grant-refund")
 
-    returned = offer in (ROOM, LAMP) or dispute
-    return states, returned
+    target = refund_units(offer.service, states[-1], booking["details"])
+    return states, offer.units if target is None else target
 
 
 def check_outcome(path, provider, offer, buyer, operation, states, returned, state):
@@ -205,13 +211,13 @@ def check_outcome(path, provider, offer, buyer, operation, states, returned, sta
           "Availability disagrees with the final decision")
     check(book.count_bookings(path, provider) == 1, "Expected one booking")
     spent = buyer.result(operation).paid
-    check(spent == credit(0 if returned else offer.units), "Wrong net charge")
+    check(spent == credit(offer.units - returned), "Wrong net charge")
     check(buyer.wallet.available == credit(BUDGET) - spent, "The wallet does not balance")
     check(not buyer.open_operations(), "A purchase stayed open")
     return spent
 
 
-def exercise(offer, *, dispute=False, mesh=False):
+def exercise(offer, *, dispute=False, mesh=False, complete_stay=False):
     with TemporaryDirectory() as folder, LocalNetwork() as net:
         path = Path(folder) / "business.db"
         book.create(path)
@@ -219,7 +225,7 @@ def exercise(offer, *, dispute=False, mesh=False):
             seller, buyer, paid, observed = reserve_after_loss(net, path, offer, directories)
         booking = json.loads(paid.content)
         states, returned = decisions(path, seller.identity, offer, booking,
-                                     lambda *args: buyer.ask(seller, *args), dispute=dispute)
+                                     lambda *args: buyer.ask(seller, *args), dispute=dispute, complete_stay=complete_stay)
         if returned:
             return_due(path, seller, lose_confirmation=True)
             check(len(book.due(path, seller.identity)) == 1, "The local confirmation should still be missing")
@@ -243,10 +249,14 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("app", nargs="?", choices=EXAMPLES)
     parser.add_argument("--dispute", action="store_true", help="Dispute the OpenWork submission")
+    parser.add_argument("--complete-stay", action="store_true", help="Check out of OpenStay and recover the deposit")
     parser.add_argument("--mesh", action="store_true", help="Check two temporary directories on loopback")
     options = parser.parse_args()
     if options.dispute and options.app != TASK.name:
         parser.error("Use --dispute with OpenWork")
+    if options.complete_stay and options.app != ROOM.name:
+        parser.error("Use --complete-stay with OpenStay")
     apps = [EXAMPLES[options.app]] if options.app else EXAMPLES.values()
     for item in apps:
-        print(json.dumps(exercise(item, dispute=options.dispute, mesh=options.mesh), indent=2))
+        result = exercise(item, dispute=options.dispute, mesh=options.mesh, complete_stay=options.complete_stay)
+        print(json.dumps(result, indent=2))

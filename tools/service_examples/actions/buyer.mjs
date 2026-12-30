@@ -1,6 +1,7 @@
 // A local buyer's choices. The seller supplies a signed quote, never this policy.
 import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { encode, readObject } from '../echo/bytes.mjs';
 import { command, purchase } from '../echo/caller.mjs';
@@ -78,7 +79,9 @@ export function status(service, reservation) {
         } else {
           assert.equal(proof, null);
         }
-        const returning = ['cancelled', 'returned', 'refund-granted'].includes(state);
+        const deposit = reservation.details?.deposit_units;
+        const returning = ['cancelled', 'returned', 'refund-granted'].includes(state)
+          || (name === 'stay' && state === 'completed' && Number.isSafeInteger(deposit) && deposit > 0);
         assert(returning ? ['due', 'confirmed'].includes(refund) : refund === 'none');
         return { status: answer };
       },
@@ -118,6 +121,17 @@ export function decision(service, reservation, choice) {
   };
 }
 
+function customerChoice(dir, service) {
+  const choice = readObject(readFileSync(join(dir, 'choice.json')));
+  // Recovery checks the choice against the saved signed operation. Only a
+  // new decision requires the customer to have the reviewed file at hand.
+  if (service === 'reserve-work' && !existsSync(join(dir, 'decision', 'pending'))) {
+    const submission = readFileSync(join(dir, 'submission'));
+    assert.equal(createHash('sha256').update(submission).digest('hex'), choice.proof, 'different submission');
+  }
+  return choice;
+}
+
 if (import.meta.main) {
   const [dir, port, action = 'exchange', observation, ...extra] = process.argv.slice(2);
   await command(() => {
@@ -134,7 +148,7 @@ if (import.meta.main) {
       next(result) {
         const follow = reading
           ? status(order.service, result.reservation)
-          : decision(order.service, result.reservation, readObject(readFileSync(join(dir, 'choice.json'))));
+          : decision(order.service, result.reservation, customerChoice(dir, order.service));
         const child = join(dir, reading ? 'status-' + observation : 'decision');
         mkdirSync(child, { mode: 0o700, recursive: true });
         return { dir: child, ...follow };

@@ -21,7 +21,7 @@ def nights(room, arrival, departure):
     return tuple(f"{room}/{start + timedelta(days=i)}" for i in range((end - start).days))
 
 
-STAY = {"room": "spruce", "arrival": "2031-01-12", "departure": "2031-01-15", "guests": 2}
+STAY = {"room": "spruce", "arrival": "2031-01-12", "departure": "2031-01-15", "guests": 2, "deposit_units": 100}
 RIDE = Offer("OpenRide", "ride", 325, {"driver": "pilot-7", "pickup": "library", "seats": 2},
              "booked", ("pilot-7",))
 ROOM = Offer("OpenStay", "stay", 500, STAY, "reserved", nights(STAY["room"], STAY["arrival"], STAY["departure"]))
@@ -49,6 +49,15 @@ CUSTOMER = {
     ("work", "submitted", "dispute"): "disputed",
 }
 RETURN_PAYMENT = {"cancelled", "returned", "refund-granted"}
+
+
+def refund_units(service, state, details):
+    """Cumulative hundredths to return. None means the entire original payment."""
+    if state in RETURN_PAYMENT:
+        return None
+    if (service, state) == ("stay", "completed"):
+        return details.get("deposit_units", 0)
+    return 0
 
 
 # A driver can take another ride. Paid work and past hotel nights remain used.

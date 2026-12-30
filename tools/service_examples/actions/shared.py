@@ -133,7 +133,7 @@ def exercise(*, dispute=False):
             check(reservations == [key], "Expected only the original purchase")
             check(result.receipt["issuer"] == keeper.identity, "Unexpected record keeper")
             net_cost = result.paid
-            check(net_cost == credit(0 if refund else offer.units), "Unexpected net cost")
+            check(net_cost == credit(offer.units - refund), "Unexpected net cost")
             check(keeper.accounts.balance(seller.identity, "test:credit").free == net_cost, "Different seller balance")
             check(book.count_bookings(path, seller.identity) == 1, "Expected one reservation")
             return states[-1]

@@ -8,27 +8,37 @@ Run any of these examples offline after setup. All identities, goods, dates, wor
 | --- | --- | --- | ---: |
 | OpenRide | Reserve a driver for two seats | Finish the ride and free the driver | 3.25 |
 | OpenStay | Reserve all three nights together | Cancel and release the nights | 0.00 |
+| OpenStay with `--complete-stay` | Use the three nights | Check out and return the deposit | 4.00 |
 | OpenMarket | Reserve the last lamp | Ship, return and restock it | 0.00 |
 | OpenWork | Commission one illustration | Approve the submitted work by digest | 6.00 |
 | OpenWork with `--dispute` | Dispute the submission | The seller grants a full refund | 0.00 |
 
 ## Run
 
-From the proof-of-concept repository root use Python 3.11 or later with SQLite 3.37 or later. Use a separate environment for this draft. The [preview and discovery examples](../README.md) use an earlier SDK.
+Install the [Python SDK](../WWAP.md#python-sdk) once, then run these commands from the proof-of-concept repository root.
 
 ```sh
-git clone https://github.com/worldwideagent/wwaa.git run/wwap-sdk
-git -C run/wwap-sdk checkout --detach 623e57f5ebf5283d777b73808402d90e4a1888c0
-python3 -m venv .venv/wwap
-.venv/wwap/bin/python -m pip install ./run/wwap-sdk/wwaa
-.venv/wwap/bin/python -I run/wwap-sdk/scripts/check_installed_draft.py
 .venv/wwap/bin/python -B tools/service_examples/actions/example.py OpenRide
+.venv/wwap/bin/python -B tools/service_examples/actions/example.py OpenStay --complete-stay
 .venv/wwap/bin/python -B tools/service_examples/actions/example.py
 .venv/wwap/bin/python -B tools/service_examples/actions/example.py OpenWork --dispute
 .venv/wwap/bin/python -B tools/service_examples/actions/check_actions.py -v
 ```
 
 Omit the app name for all four ordinary paths. Each result should show one booking, an initial `unknown` outcome, recovery by `lookup` and the net amount above. The pure Python signature implementation can take a few minutes.
+
+## Return a stay deposit
+
+OpenStay charges 5.00 test credits, including a 1.00 deposit. The buyer
+agrees to `deposit_units: 100` in the reservation request. A customer can
+cancel before check-in for a full refund. Only the host can check a guest
+in and out. Checkout keeps the nights used.
+
+The host reads the deposit from the original decision, even if the offer
+has changed. Both attempts to return it ask for a cumulative 1.00 on the
+same purchase. A restart between attempts leaves one booking and a net
+charge of 4.00. The buyer has 16.00 left. These are application rules.
+The signed payment uses the same refund operation as cancellation.
 
 ## Book from JavaScript
 
@@ -39,12 +49,11 @@ installed above. It supplies a trusted invitation and a local order.
 The JavaScript process makes its own purchase and checks the signed reply.
 
 These checks ran on Node.js 26.3.0 with the key types listed in the
-[Core caller guide](../echo/README.md). From the repository root, run
+[Core caller guide](../echo/README.md). Set `WWAP_STANDARD` using the
+[public draft](../WWAP.md#public-draft), then run these commands from
+the repository root. The first command needs only Node.js and the draft.
 
 ```sh
-git clone https://github.com/worldwideagent/wwaa-spec.git run/booking-spec
-git -C run/booking-spec checkout --detach 9426beced304affb386e70ec214adddb1773c7ba
-export WWAP_STANDARD="$PWD/run/booking-spec/standard"
 node --test tools/service_examples/actions/check_buyer.mjs
 .venv/wwap/bin/python -B tools/service_examples/actions/check_buyer.py -v
 ```
@@ -114,13 +123,17 @@ node --test tools/service_examples/actions/check_directory.mjs
    checks it again offline.
 5. Both directories shut down. The seller reopens with only the services
    for existing orders. The same buyer follows the ride to completion,
-   cancels the stay, returns the shipped lamp or disputes the submitted
-   work. A lost status reply is still recoverable after the state changes.
+   cancels or completes the stay, returns the shipped lamp or disputes
+   the work. A lost status reply is still recoverable after the state changes.
    A new question gets the later state.
-6. In the three refund cases, the signed payment shows the return while
+6. For each refund, the signed payment shows the return while
    the seller's own record still says `due`. The seller reconciles it.
    With everyone offline, the buyer checks each saved answer and the
    final balance. The original order and withdrawal mark stay intact.
+
+To follow the deposit alone, add `Discovery.test_stay_deposit` to the
+Python command above. Check for a single charge of 500 units and a
+return of 100 on that purchase, even after both directories close.
 
 Each directory also signs a listing it calls `policy`. The Python
 reader asks for listings at that directory's identity key and checks
@@ -180,12 +193,12 @@ observation is a free request signed by the original buyer.
 
 In the tests the seller answers, exits before sending the reply and
 changes the booking on restart. Retrying `status 1` recovers the first
-answer. Asking for `status 2` shows a ride in progress, a cancelled stay,
-a shipped lamp or a submitted illustration. OpenWork compares the
+answer. Asking for `status 2` shows a ride in progress, a cancelled or
+occupied stay, a shipped lamp or a submitted illustration. OpenWork compares the
 reported digest with the submitted bytes before disputing the work.
 
-The seller may still report a refund as `due` after returning all the
-money if it lost the local confirmation. Use `refresh` on the original
+The seller may still report a refund as `due` after returning the deposit
+or the full price if it lost the local confirmation. Use `refresh` on the original
 payment to check the amount returned. A later observation shows
 `confirmed` once the seller records the confirmation. Each saved
 observation keeps its original answer.
@@ -213,9 +226,15 @@ checks the payment on the original purchase separately.
 
 The test driver writes `choice.json` beside the original order and passes
 `manage` to the JavaScript buyer. A choice names the saved `booking`
-and a customer `action`. For work it also supplies `proof`, the lowercase
-SHA-256 digest in hexadecimal of the submission the customer reviewed.
-The seller checks the digest and the identity that owns the booking.
+and a customer `action`.
+
+For OpenWork, the customer saves the file they reviewed as `submission`
+beside `choice.json`. Before approving or disputing the work, the buyer
+compares the file's SHA-256 digest in lowercase hexadecimal with `proof`
+in the choice. A difference of one byte stops the decision. Only the
+digest goes to the seller, who checks it against the submitted work
+and checks who owns the booking. The file can be offline when the
+buyer looks up a lost reply.
 
 This example permits one customer decision per purchase. It uses a new
 operation key, the same buyer key, and a price of zero. Its files go in
@@ -474,7 +493,7 @@ opens two temporary HTTPS listeners on 127.0.0.1. Nothing joins a public mesh.
 .venv/wwap/bin/python -B tools/service_examples/actions/example.py --mesh OpenWork --dispute
 ```
 
-1. The seller puts its signed listing and evidence into a [Mesh pack](https://github.com/worldwideagent/wwaa-spec/blob/405f93ac9d500c90037a758e8e2228dc91c7b4dd/standard/mesh.md) (MSH-049). Two directories import the pack. Each reader knows only its own directory.
+1. The seller puts its signed listing and evidence into a [Mesh pack](https://github.com/worldwideagent/wwaa-spec/blob/d0cefdcd954df74105d87abae83cc7f30f6ce7dd/standard/mesh.md) (MSH-049). Two directories import the pack. Each reader knows only its own directory.
 2. [The buyer's discovery policy](discovery.py) requires both searches to finish for the same issuer and listing ID. A name the reader could not retrieve might be a newer withdrawal. Even when both readers show the same offer, the buyer waits if either reports an incomplete search. A higher revision wins. A missing, contradictory, withdrawn or ambiguous offer cannot start a purchase. Both directories run on one host in one address group. They cannot guarantee a fresh result.
 3. A local address book maps the issuer to a test address. The buyer checks the signed manifest's issuer and digest and looks for the advertised action before asking for a quote. Only directory traffic travels over HTTPS. Core uses the SDK's local transport throughout.
 4. After the worker commits and the buyer loses the reply, the seller withdraws the listing. One directory still holds the older offer. The newer withdrawal wins. Both then keep the withdrawal, and replaying the original pack cannot revive the offer.
@@ -518,8 +537,10 @@ result = place_order(path, buyer)
 ```
 
 [`save_order`](example.py) refuses to replace a decision. A missing file
-or the wrong buyer stops the retry. If the first quote exceeds the saved
-price, the SDK asks for approval even when the buyer has a larger budget.
+or the wrong buyer stops the retry. OpenRide loses the quote reply and
+reopens the order after 60 seconds. The buyer checks the replacement
+quote against the saved price. A higher fare needs approval even when
+the buyer has a larger budget. At the agreed fare there is one booking.
 The file alone cannot recover a lost wallet. See [recovery on another
 computer](#recover-four-purchases-on-a-new-computer) for that case.
 
@@ -528,11 +549,16 @@ one acceptance and one lookup for that order. Opening the first file
 again returns its original booking and net charge, including any refund.
 The seller has exactly two bookings.
 
+OpenMarket also loses confirmation of a refund. The seller restocks
+the returned lamp and sells it again. Repeating the first return and
+checking its refund leaves the second buyer's lamp reserved. The first
+buyer paid zero after the refund and the second paid 2.40 test credits.
+
 ## Where each decision lives
 
 1. [The seller](example.py) quotes one service for 60 seconds. The quote is subject to availability. Two customers can hold quotes on a single lamp. The winner is the one whose reservation commits first.
 2. [The worker](book.py) commits the reservation, inventory and exact answer in one SQLite transaction, then exits with code 73 before replying. It knows no wire format. The seller supplies the provider, authenticated caller and operation key. The application checks that a replay also agrees on the service and request.
 3. The SDK's local transport simulates a provider outage. Both agents reopen their stores. An interrupted action is still unknown and the buyer has spent zero. The seller reads the worker's decision and delivers that answer. An absent decision leaves the operation pending because a worker could still finish. The buyer looks up the original operation twice. The two replies agree and there is one sale.
-4. [The catalog](catalog.py) determines the next allowed step. The buyer sends signed management and status requests. The seller performs fulfillment locally. For refunds the worker records that a full refund is due. The seller uses the original sale and repeats the cumulative refund after losing the local confirmation. The buyer refreshes the payment, then reads the result with the seller offline.
+4. [The catalog](catalog.py) determines the next allowed step. The buyer sends signed management and status requests. The seller performs fulfillment locally. The worker records when a refund is due. The seller uses the original sale and repeats the cumulative refund after losing the local confirmation. The buyer refreshes the payment, then reads the result with the seller offline.
 
-See the [Core rules for quoting, recovery and payment](https://github.com/worldwideagent/wwaa-spec/blob/405f93ac9d500c90037a758e8e2228dc91c7b4dd/standard/core.md). No booking fields or inventory rules are added to Core. No example settles real funds, arbitrates a dispute or proves delivery of a physical good.
+See the [Core rules for quoting, recovery and payment](https://github.com/worldwideagent/wwaa-spec/blob/d0cefdcd954df74105d87abae83cc7f30f6ce7dd/standard/core.md). No booking fields or inventory rules are added to Core. No example settles real funds, arbitrates a dispute or proves delivery of a physical good.
