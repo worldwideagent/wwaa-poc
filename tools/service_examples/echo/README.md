@@ -116,7 +116,7 @@ these offline cases does not turn the live echo caller into a payment service.
 ## Check who agreed to a change
 
 The [extension checks](extension.mjs) separate two questions in
-[WIR-005](https://github.com/worldwideagent/wwaa-spec/blob/7c7ae5bfd91e9df322d13527d933ad2206a8a547/standard/core.md#32-extensions).
+[WIR-005](https://github.com/worldwideagent/wwaa-spec/blob/d0cefdcd954df74105d87abae83cc7f30f6ce7dd/standard/core.md#32-extensions).
 
 - Where does the change apply? A receipt can fall under the extension
   because it names this purchase. A list of open operations cannot,
@@ -259,7 +259,7 @@ It builds the node project's test peer. There is no Python seller in this run.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-node.git run/echo-node
-git -C run/echo-node checkout --detach 5ecaf334e81030f00b2a4920d31d1165cc8ad4ed
+git -C run/echo-node checkout --detach 275a9bef2b7d08a2a052500c497c1fe85ea66acc
 export WWAA_CORE_PEER="$PWD/run/echo-seller.test"
 (cd run/echo-node && go test -c -o "$WWAA_CORE_PEER" ./internal/wwap)
 node --test tools/service_examples/echo/check_go.mjs

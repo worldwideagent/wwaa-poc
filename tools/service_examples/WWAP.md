@@ -17,7 +17,7 @@ installing the Python SDK.
 
 ```sh
 git clone --branch draft/wwap-standard https://github.com/worldwideagent/wwaa-spec.git run/wwap-spec
-git -C run/wwap-spec checkout --detach b5f0a8f5ccb9bdaab9a12262cee9e0388a5a5709
+git -C run/wwap-spec checkout --detach d0cefdcd954df74105d87abae83cc7f30f6ce7dd
 export WWAP_STANDARD="$PWD/run/wwap-spec/standard"
 ```
 
@@ -33,7 +33,7 @@ own environment.
 
 ```sh
 git clone --branch draft/wwap-package https://github.com/worldwideagent/wwaa.git run/wwap-sdk
-git -C run/wwap-sdk checkout --detach 12fb32149a817a7326fe25c47623a77c92bd7df4
+git -C run/wwap-sdk checkout --detach c2f29cd7cf56f4074d9820c109e6f9b84285b47b
 python3 -m venv .venv/wwap
 .venv/wwap/bin/python -m pip install ./run/wwap-sdk/wwaa
 .venv/wwap/bin/python -I run/wwap-sdk/scripts/check_installed_draft.py
