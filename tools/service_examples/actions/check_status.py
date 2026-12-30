@@ -15,7 +15,7 @@ from live import serve, until_exit
 from wwaa import Agent
 
 
-def check_history(case, folder, path, password, offer, order, paid):
+def check_history(case, folder, path, password, offer, order, paid, *, complete_stay=False):
     """Continue a direct or discovered purchase using the original buyer's signed result."""
     store, provider = folder / "seller", order["provider"]
     accepted = (folder / "pending").read_bytes()
@@ -57,7 +57,10 @@ def check_history(case, folder, path, password, offer, order, paid):
         services = {s["service_id"] for s in seller.desk.manifest()["services"]}
         case.assertNotIn(order["service"], services)
         # Change the underlying booking before retrying the interrupted observation.
-        if offer == ROOM:
+        if complete_stay:
+            case.assertEqual(offer, ROOM)
+            book.fulfil(path, provider, booking, "check-in")
+        elif offer == ROOM:
             case.assertEqual(decide("cancel"), "cancelled")
         elif offer == TASK:
             book.fulfil(path, provider, booking, "submit", WORK)
@@ -66,7 +69,10 @@ def check_history(case, folder, path, password, offer, order, paid):
         read(offer.initial)
         case.assertEqual((first / "pending").read_bytes(), pending)
         proof = None
-        if offer == RIDE:
+        if complete_stay:
+            read("occupied")
+            book.fulfil(path, provider, booking, "check-out")
+        elif offer == RIDE:
             read("riding")
             book.fulfil(path, provider, booking, "finish")
             read("completed")
@@ -79,16 +85,21 @@ def check_history(case, folder, path, password, offer, order, paid):
         elif offer == LAMP:
             read("shipped")
             case.assertEqual(decide("return"), "returned")
+        returned = 0
         if offer != RIDE:
-            state = {ROOM.service: "cancelled", LAMP.service: "returned",
+            returned = 100 if complete_stay else offer.units
+            state = {ROOM.service: "completed" if complete_stay else "cancelled", LAMP.service: "returned",
                      TASK.service: "refund-granted"}[offer.service]
             read(state, "due", proof)
             return_due(path, seller, lose_confirmation=True)
             read(state, "due", proof)
-            # The separate signed payment can already show a full refund.
-            case.assertEqual(ask(address, "refresh")["returned"], str(offer.units))
+            # The signed payment already shows the return while status still says due.
+            receipt = ask(address, "refresh")
+            case.assertEqual(receipt["operation"], paid["operation"])
+            case.assertEqual(receipt["returned"], str(returned))
             return_due(path, seller)
             read(state, "confirmed", proof)
+            case.assertEqual(ask(address, "refresh"), receipt)
         case.assertEqual(book.count_bookings(path, provider), 1)
         sales = seller.desk.sales()
         original, = [s for s in sales if s.service_id == order["service"]]
@@ -103,12 +114,12 @@ def check_history(case, folder, path, password, offer, order, paid):
     for i, saved in enumerate(observations, 1):
         case.assertEqual(ask(None, "status", str(i)), {**saved, "from": "disk"})
     case.assertEqual(ask(None)["reservation"], paid["reservation"])
-    case.assertEqual(ask(None)["net"], str(offer.units) if offer == RIDE else "0")
+    case.assertEqual(ask(None)["net"], str(offer.units - returned))
     case.assertEqual((folder / "pending").read_bytes(), accepted)
 
 
 class Status(unittest.TestCase):
-    def exercise(self, offer):
+    def exercise(self, offer, *, complete_stay=False):
         with TemporaryDirectory() as temp:
             folder = Path(temp)
             password = secrets.token_urlsafe()
@@ -132,13 +143,16 @@ class Status(unittest.TestCase):
                             bad = run_buyer(folder, address, order, "status", *args)
                             self.assertNotEqual(bad.returncode, 0, args)
                         self.assertFalse(list(folder.glob("status-*")))
-            check_history(self, folder, path, password, offer, order, paid)
+            check_history(self, folder, path, password, offer, order, paid, complete_stay=complete_stay)
 
     def test_ride(self):
         self.exercise(RIDE)
 
     def test_stay(self):
         self.exercise(ROOM)
+
+    def test_deposit_after_checkout(self):
+        self.exercise(ROOM, complete_stay=True)
 
     def test_market(self):
         self.exercise(LAMP)

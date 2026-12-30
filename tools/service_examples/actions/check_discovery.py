@@ -39,7 +39,7 @@ def lose_reply(store, password, path, offer, port, pipe):
 
 
 class Discovery(unittest.TestCase):
-    def exchange(self, offer):
+    def exchange(self, offer, *, complete_stay=False):
         root = Path(self.enterContext(TemporaryDirectory()))
         with LocalNetwork() as net, discovery.directories(net) as directories:
             store, path = root / "seller", root / "book.db"
@@ -152,7 +152,7 @@ class Discovery(unittest.TestCase):
 
         # The directories are gone. The seller now offers only follow-up services.
         mark = (root / "listing-mark").read_bytes()
-        check_history(self, root, path, password, offer, order, result)
+        check_history(self, root, path, password, offer, order, result, complete_stay=complete_stay)
         self.assertEqual((root / "listing-mark").read_bytes(), mark)
         self.assertEqual(pending.read_bytes(), original)
 
@@ -161,6 +161,9 @@ class Discovery(unittest.TestCase):
 
     def test_stay(self):
         self.exchange(EXAMPLES["OpenStay"])
+
+    def test_stay_deposit(self):
+        self.exchange(EXAMPLES["OpenStay"], complete_stay=True)
 
     def test_market(self):
         self.exchange(EXAMPLES["OpenMarket"])

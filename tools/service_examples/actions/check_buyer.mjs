@@ -35,6 +35,7 @@ test('customer actions name the saved booking and cannot perform a seller step',
   assert.throws(() => change.policy.result(encode({ ...result, state: 'reserved' })));
   assert.throws(() => decision('reserve-stay', null, { booking, action: 'cancel' }));
   assert.throws(() => choose('reserve-market', { action: 'ship' }));
+  assert.throws(() => choose('reserve-stay', { action: 'check-out' }));
   assert.throws(() => choose('reserve-work', { action: 'grant-refund' }));
   assert.throws(() => choose('reserve-ride', { action: 'cancel', booking: 'b'.repeat(24) }));
   assert.throws(() => choose('reserve-ride', { action: 'cancel', proof: null }));
@@ -137,7 +138,9 @@ test('a status read checks the service, booking, evidence and local refund state
   assert.throws(() => status('reserve-work', null));
   for (const [service, state, refund] of [
     ['ride', 'riding', 'none'],
+    ['ride', 'completed', 'none'],
     ['stay', 'cancelled', 'due'],
+    ['stay', 'occupied', 'none'],
     ['market', 'returned', 'confirmed'],
     ['work', 'disputed', 'none'],
   ]) {
@@ -155,4 +158,16 @@ test('a status read checks the service, booking, evidence and local refund state
       { refund: refund === 'none' ? 'confirmed' : 'none' },
     ]) assert.throws(() => check(bad));
   }
+});
+
+test('only a completed stay with a deposit needs a return at checkout', () => {
+  const id = '5'.repeat(24);
+  const read = (details, refund) => status('reserve-stay', { booking: id, details }).policy.result(
+    encode({ id, service: 'stay', state: 'completed', proof: null, refund }));
+  for (const refund of ['due', 'confirmed']) {
+    assert.equal(read({ deposit_units: 100 }, refund).status.refund, refund);
+    assert.throws(() => read({}, refund));
+  }
+  assert.throws(() => read({ deposit_units: 100 }, 'none'));
+  assert.equal(read({}, 'none').status.refund, 'none');
 });

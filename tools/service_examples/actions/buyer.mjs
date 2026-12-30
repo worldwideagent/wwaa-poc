@@ -78,7 +78,9 @@ export function status(service, reservation) {
         } else {
           assert.equal(proof, null);
         }
-        const returning = ['cancelled', 'returned', 'refund-granted'].includes(state);
+        const deposit = reservation.details?.deposit_units;
+        const returning = ['cancelled', 'returned', 'refund-granted'].includes(state)
+          || (name === 'stay' && state === 'completed' && Number.isSafeInteger(deposit) && deposit > 0);
         assert(returning ? ['due', 'confirmed'].includes(refund) : refund === 'none');
         return { status: answer };
       },

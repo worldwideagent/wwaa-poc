@@ -14,8 +14,18 @@ from unittest.mock import patch
 import book
 import discovery
 from catalog import LAMP, RIDE, ROOM, TASK, evidence, nights
-from example import (BUDGET, WORK, credit, decisions, exercise, offer_services, place_order,
-                     reconcile, return_due, save_order)
+from example import (
+    BUDGET,
+    WORK,
+    credit,
+    decisions,
+    exercise,
+    offer_services,
+    place_order,
+    reconcile,
+    return_due,
+    save_order,
+)
 from reconnect import exercise as reconnect
 from reconnect import reserve_once
 from relocate import confirm_buyer, read_decision
@@ -104,6 +114,28 @@ class Business(unittest.TestCase):
         self.assertTrue(book.available(self.path, "p", ROOM))
         self.assertEqual(book.count_bookings(self.path, "p"), 0)
         self.assertIsNone(book.lookup(self.path, ("p", "c", "key"), "reserve-stay", ROOM.request))
+
+    def test_stay_terms_and_provider_only_checkout(self):
+        request = dict(ROOM.request, deposit_units=499)
+        with self.assertRaises(book.Declined):
+            book.decide(self.path, ("p", "c", "key"), "reserve-stay", request)
+        reserved = self.purchase(ROOM)
+        ref = reserved["booking"]
+        self.assertEqual(reserved["details"]["deposit_units"], 100)
+        with self.assertRaises(book.Declined):
+            book.fulfil(self.path, "p", ref, "check-out")
+        book.fulfil(self.path, "p", ref, "check-in")
+        for action in ("cancel", "check-out"):
+            with self.assertRaises(book.Declined):
+                book.decide(self.path, ("p", "c", action), "manage-stay", {"booking": ref, "action": action})
+        self.assertFalse(book.due(self.path, "p"))
+        book.fulfil(self.path, "p", ref, "check-out")
+        with self.assertRaises(book.Declined):
+            book.fulfil(self.path, "p", ref, "check-out")
+        self.assertEqual(self.purchase(ROOM), reserved)
+        with self.assertRaises(book.Declined):
+            self.purchase(ROOM, "other")
+        self.assertEqual(book.count_bookings(self.path, "p"), 1)
 
     def test_replay_of_cancel_preserves_a_new_booking(self):
         original = self.purchase(ROOM)
@@ -481,7 +513,7 @@ class Reopening(unittest.TestCase):
         self.assertTrue(again.continued)
         self.assertEqual(again.operation.operation_key, paid.operation.operation_key)
         self.assertEqual(again.content, paid.content)
-        self.assertEqual(again.paid, credit(0 if refund else offer.units))
+        self.assertEqual(again.paid, credit(offer.units - refund))
         self.assertEqual(book.status(path, provider, first.identity, offer.service,
                                      original["booking"])["state"], states[-1])
         self.assertEqual(book.status(path, provider, second.identity, offer.service,
@@ -607,6 +639,35 @@ class SignedActions(unittest.TestCase):
         self.assertEqual(result["paid"], "2.40 test:credit")
         self.assertEqual(result["seller_received"], result["paid"])
         self.assertEqual(result["buyer_left"], "17.60 test:credit")
+
+    def test_completed_stay_keeps_the_nights_and_returns_only_the_agreed_deposit(self):
+        seller = self.net.agent("seller")
+        buyer = self.net.agent("customer", limit=credit(BUDGET))
+        offer_services(seller, self.path, ROOM)
+        paid = buyer.ask(seller, "reserve-stay", ROOM.request)
+        booking = json.loads(paid.content)["booking"]
+        for step in ("check-in", "check-out"):
+            book.fulfil(self.path, seller.identity, booking, step)
+        changed = replace(ROOM, request=dict(ROOM.request, deposit_units=250))
+        with patch.dict(book.BY_SERVICE, {"stay": changed}):
+            return_due(self.path, seller, lose_confirmation=True)
+            self.assertEqual(len(book.due(self.path, seller.identity)), 1)
+            sale, = seller.desk.sales()
+            self.assertEqual((sale.charged, sale.returned), (credit(500), credit(100)))
+        seller = self.net.restart("seller")
+        with patch.dict(book.BY_SERVICE, clear=True):
+            return_due(self.path, seller)
+        self.assertFalse(book.due(self.path, seller.identity))
+        self.assertFalse(book.available(self.path, seller.identity, ROOM))
+        buyer.refresh_payment(paid.operation)
+        self.assertEqual(buyer.result(paid.operation).paid, credit(400))
+        self.assertEqual(buyer.wallet.available, credit(BUDGET - 400))
+
+    def test_complete_stay_after_a_lost_booking_and_refund_confirmation(self):
+        result = exercise(ROOM, complete_stay=True)
+        self.assertEqual(result["states"], ["reserved", "occupied", "completed"])
+        self.assertEqual(result["test_credit"], {"charged": "5.00 test:credit", "refund": "confirmed",
+                                                 "net": "4.00 test:credit"})
 
     def test_return_uses_the_recorded_charge_after_the_offer_disappears(self):
         seller = self.net.agent("seller")

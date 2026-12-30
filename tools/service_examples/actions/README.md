@@ -8,6 +8,7 @@ Run any of these examples offline after setup. All identities, goods, dates, wor
 | --- | --- | --- | ---: |
 | OpenRide | Reserve a driver for two seats | Finish the ride and free the driver | 3.25 |
 | OpenStay | Reserve all three nights together | Cancel and release the nights | 0.00 |
+| OpenStay with `--complete-stay` | Use the three nights | Check out and return the deposit | 4.00 |
 | OpenMarket | Reserve the last lamp | Ship, return and restock it | 0.00 |
 | OpenWork | Commission one illustration | Approve the submitted work by digest | 6.00 |
 | OpenWork with `--dispute` | Dispute the submission | The seller grants a full refund | 0.00 |
@@ -18,12 +19,26 @@ Install the [Python SDK](../WWAP.md#python-sdk) once, then run these commands fr
 
 ```sh
 .venv/wwap/bin/python -B tools/service_examples/actions/example.py OpenRide
+.venv/wwap/bin/python -B tools/service_examples/actions/example.py OpenStay --complete-stay
 .venv/wwap/bin/python -B tools/service_examples/actions/example.py
 .venv/wwap/bin/python -B tools/service_examples/actions/example.py OpenWork --dispute
 .venv/wwap/bin/python -B tools/service_examples/actions/check_actions.py -v
 ```
 
 Omit the app name for all four ordinary paths. Each result should show one booking, an initial `unknown` outcome, recovery by `lookup` and the net amount above. The pure Python signature implementation can take a few minutes.
+
+## Return a stay deposit
+
+OpenStay charges 5.00 test credits, including a 1.00 deposit. The buyer
+agrees to `deposit_units: 100` in the reservation request. A customer can
+cancel before check-in for a full refund. Only the host can check a guest
+in and out. Checkout keeps the nights used.
+
+The host reads the deposit from the original decision, even if the offer
+has changed. Both attempts to return it ask for a cumulative 1.00 on the
+same purchase. A restart between attempts leaves one booking and a net
+charge of 4.00. The buyer has 16.00 left. These are application rules.
+The signed payment uses the same refund operation as cancellation.
 
 ## Book from JavaScript
 
@@ -108,13 +123,17 @@ node --test tools/service_examples/actions/check_directory.mjs
    checks it again offline.
 5. Both directories shut down. The seller reopens with only the services
    for existing orders. The same buyer follows the ride to completion,
-   cancels the stay, returns the shipped lamp or disputes the submitted
-   work. A lost status reply is still recoverable after the state changes.
+   cancels or completes the stay, returns the shipped lamp or disputes
+   the work. A lost status reply is still recoverable after the state changes.
    A new question gets the later state.
-6. In the three refund cases, the signed payment shows the return while
+6. For each refund, the signed payment shows the return while
    the seller's own record still says `due`. The seller reconciles it.
    With everyone offline, the buyer checks each saved answer and the
    final balance. The original order and withdrawal mark stay intact.
+
+To follow the deposit alone, add `Discovery.test_stay_deposit` to the
+Python command above. Check for a single charge of 500 units and a
+return of 100 on that purchase, even after both directories close.
 
 Each directory also signs a listing it calls `policy`. The Python
 reader asks for listings at that directory's identity key and checks
@@ -174,12 +193,12 @@ observation is a free request signed by the original buyer.
 
 In the tests the seller answers, exits before sending the reply and
 changes the booking on restart. Retrying `status 1` recovers the first
-answer. Asking for `status 2` shows a ride in progress, a cancelled stay,
-a shipped lamp or a submitted illustration. OpenWork compares the
+answer. Asking for `status 2` shows a ride in progress, a cancelled or
+occupied stay, a shipped lamp or a submitted illustration. OpenWork compares the
 reported digest with the submitted bytes before disputing the work.
 
-The seller may still report a refund as `due` after returning all the
-money if it lost the local confirmation. Use `refresh` on the original
+The seller may still report a refund as `due` after returning the deposit
+or the full price if it lost the local confirmation. Use `refresh` on the original
 payment to check the amount returned. A later observation shows
 `confirmed` once the seller records the confirmation. Each saved
 observation keeps its original answer.
@@ -527,6 +546,6 @@ The seller has exactly two bookings.
 1. [The seller](example.py) quotes one service for 60 seconds. The quote is subject to availability. Two customers can hold quotes on a single lamp. The winner is the one whose reservation commits first.
 2. [The worker](book.py) commits the reservation, inventory and exact answer in one SQLite transaction, then exits with code 73 before replying. It knows no wire format. The seller supplies the provider, authenticated caller and operation key. The application checks that a replay also agrees on the service and request.
 3. The SDK's local transport simulates a provider outage. Both agents reopen their stores. An interrupted action is still unknown and the buyer has spent zero. The seller reads the worker's decision and delivers that answer. An absent decision leaves the operation pending because a worker could still finish. The buyer looks up the original operation twice. The two replies agree and there is one sale.
-4. [The catalog](catalog.py) determines the next allowed step. The buyer sends signed management and status requests. The seller performs fulfillment locally. For refunds the worker records that a full refund is due. The seller uses the original sale and repeats the cumulative refund after losing the local confirmation. The buyer refreshes the payment, then reads the result with the seller offline.
+4. [The catalog](catalog.py) determines the next allowed step. The buyer sends signed management and status requests. The seller performs fulfillment locally. The worker records when a refund is due. The seller uses the original sale and repeats the cumulative refund after losing the local confirmation. The buyer refreshes the payment, then reads the result with the seller offline.
 
 See the [Core rules for quoting, recovery and payment](https://github.com/worldwideagent/wwaa-spec/blob/405f93ac9d500c90037a758e8e2228dc91c7b4dd/standard/core.md). No booking fields or inventory rules are added to Core. No example settles real funds, arbitrates a dispute or proves delivery of a physical good.
