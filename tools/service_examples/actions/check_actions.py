@@ -400,6 +400,10 @@ class Reopening(unittest.TestCase):
                 save_order(order, buyer, seller.identity, RIDE)
             with self.assertRaises(ValueError):
                 place_order(order, net.agent("other", limit=credit(BUDGET)))
+            net.crash_sender("customer", operation="quote", when="after")
+            with self.assertRaises(Crashed):
+                place_order(order, buyer)
+            net.advance(60)
             with self.assertRaises(ApprovalNeeded):
                 place_order(order, net.restart("customer"))
             self.assertEqual(net.count("accept"), 0)
@@ -669,6 +673,34 @@ class SignedActions(unittest.TestCase):
         self.assertEqual(result["test_credit"], {"charged": "5.00 test:credit", "refund": "confirmed",
                                                  "net": "4.00 test:credit"})
 
+    def test_a_late_return_does_not_release_the_next_buyers_lamp(self):
+        seller = self.net.agent("seller")
+        first = self.net.agent("first", limit=credit(BUDGET))
+        second = self.net.agent("second", limit=credit(BUDGET))
+        offer_services(seller, self.path, LAMP)
+        sale = first.ask(seller, "reserve-market", LAMP.request)
+        booking = json.loads(sale.content)["booking"]
+        book.fulfil(self.path, seller.identity, booking, "ship")
+        request = {"booking": booking, "action": "return"}
+        returned = first.ask(seller, "manage-market", request)
+        return_due(self.path, seller, lose_confirmation=True)
+        self.assertEqual(len(book.due(self.path, seller.identity)), 1)
+
+        next_sale = second.ask(seller, "reserve-market", LAMP.request)
+        # The old worker repeats the exact command while the refund still looks due.
+        scope = seller.identity, first.identity, returned.operation.operation_key
+        self.assertEqual(book.decide(self.path, scope, "manage-market", request), json.loads(returned.content))
+        return_due(self.path, seller)
+        self.assertFalse(book.due(self.path, seller.identity))
+        self.assertFalse(book.available(self.path, seller.identity, LAMP))
+        self.assertEqual(book.count_bookings(self.path, seller.identity), 2)
+        first.refresh_payment(sale.operation)
+        second.refresh_payment(next_sale.operation)
+        self.assertEqual(first.result(sale.operation).paid, credit(0))
+        self.assertEqual(first.wallet.available, credit(BUDGET))
+        self.assertEqual(second.result(next_sale.operation).paid, credit(LAMP.units))
+        self.assertEqual(second.wallet.available, credit(BUDGET - LAMP.units))
+
     def test_return_uses_the_recorded_charge_after_the_offer_disappears(self):
         seller = self.net.agent("seller")
         buyer = self.net.agent("customer", limit=credit(BUDGET))
@@ -709,6 +741,28 @@ class SignedActions(unittest.TestCase):
         self.assertEqual(reconcile(self.path, seller, pending, LAMP.request).state, "ready")
         self.assertEqual(buyer.ask(seller, "reserve-market", LAMP.request).paid, credit(LAMP.units))
         self.assertEqual(book.count_bookings(self.path, seller.identity), 1)
+
+    def test_restart_after_losing_a_short_ride_quote(self):
+        seller = self.net.agent("seller")
+        buyer = self.net.agent("customer", limit=credit(BUDGET))
+        offer_services(seller, self.path, RIDE)
+        provider = buyer.add_provider(self.net.locator(seller))
+        order = self.path.with_name("ride.json")
+        save_order(order, buyer, provider, RIDE)
+        self.net.crash_sender("customer", operation="quote", when="after")
+        with self.assertRaises(Crashed):
+            place_order(order, buyer)
+        self.assertEqual(self.net.count("accept"), 0)
+        self.assertEqual(book.count_bookings(self.path, provider), 0)
+        self.net.advance(60)
+        buyer = self.net.restart("customer")
+        paid = place_order(order, buyer)
+        repeat = place_order(order, buyer)
+        self.assertEqual((repeat.operation, repeat.content), (paid.operation, paid.content))
+        self.assertEqual(self.net.count("accept"), 1)
+        self.assertEqual(book.count_bookings(self.path, provider), 1)
+        self.assertEqual(paid.paid, credit(RIDE.units))
+        self.assertEqual(buyer.wallet.available, credit(BUDGET - RIDE.units))
 
     def test_partition_before_sending_resumes_the_same_purchase(self):
         seller = self.net.agent("seller")

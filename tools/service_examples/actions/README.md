@@ -537,8 +537,10 @@ result = place_order(path, buyer)
 ```
 
 [`save_order`](example.py) refuses to replace a decision. A missing file
-or the wrong buyer stops the retry. If the first quote exceeds the saved
-price, the SDK asks for approval even when the buyer has a larger budget.
+or the wrong buyer stops the retry. OpenRide loses the quote reply and
+reopens the order after 60 seconds. The buyer checks the replacement
+quote against the saved price. A higher fare needs approval even when
+the buyer has a larger budget. At the agreed fare there is one booking.
 The file alone cannot recover a lost wallet. See [recovery on another
 computer](#recover-four-purchases-on-a-new-computer) for that case.
 
@@ -546,6 +548,11 @@ In each returning customer test, the second reply disappears. Expect
 one acceptance and one lookup for that order. Opening the first file
 again returns its original booking and net charge, including any refund.
 The seller has exactly two bookings.
+
+OpenMarket also loses confirmation of a refund. The seller restocks
+the returned lamp and sells it again. Repeating the first return and
+checking its refund leaves the second buyer's lamp reserved. The first
+buyer paid zero after the refund and the second paid 2.40 test credits.
 
 ## Where each decision lives
 
