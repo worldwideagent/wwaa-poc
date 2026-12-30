@@ -7,23 +7,16 @@ delivery when the mailbox comes back.
 
 ## Try it
 
-From the proof-of-concept repository root, use Node.js 26.3.0 and
-Python 3.11 or later. The [reader](reader.mjs) uses Node.js built-ins
+Set `WWAP_STANDARD` using the [public draft](../WWAP.md#public-draft).
+The [reader](reader.mjs) uses Node.js built-ins
 and three files from the published draft. It reads the Core and Mesh
 schemas and the frame operation registry. The [Python test](check_reader.py)
-uses a separate SDK environment to run the publisher and mailbox.
+uses the [Python SDK](../WWAP.md#python-sdk) to run the publisher and
+mailbox. Run these commands from the proof-of-concept repository root.
 
 ```sh
-git clone https://github.com/worldwideagent/wwaa-spec.git run/mail-spec
-git -C run/mail-spec checkout --detach 9426beced304affb386e70ec214adddb1773c7ba
-export WWAP_STANDARD="$PWD/run/mail-spec/standard"
 node --test tools/service_examples/mail/check_inbox.mjs
-
-git clone https://github.com/worldwideagent/wwaa.git run/mail-sdk
-git -C run/mail-sdk checkout --detach 623e57f5ebf5283d777b73808402d90e4a1888c0
-python3 -m venv .venv/mail
-.venv/mail/bin/python -m pip install ./run/mail-sdk/wwaa
-.venv/mail/bin/python -B tools/service_examples/mail/check_reader.py -v
+.venv/wwap/bin/python -B tools/service_examples/mail/check_reader.py -v
 ```
 
 Expect five JavaScript tests and one live exchange. The live test uses

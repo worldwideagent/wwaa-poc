@@ -14,14 +14,9 @@ Run any of these examples offline after setup. All identities, goods, dates, wor
 
 ## Run
 
-From the proof-of-concept repository root use Python 3.11 or later with SQLite 3.37 or later. Use a separate environment for this draft. The [preview and discovery examples](../README.md) use an earlier SDK.
+Install the [Python SDK](../WWAP.md#python-sdk) once, then run these commands from the proof-of-concept repository root.
 
 ```sh
-git clone https://github.com/worldwideagent/wwaa.git run/wwap-sdk
-git -C run/wwap-sdk checkout --detach 623e57f5ebf5283d777b73808402d90e4a1888c0
-python3 -m venv .venv/wwap
-.venv/wwap/bin/python -m pip install ./run/wwap-sdk/wwaa
-.venv/wwap/bin/python -I run/wwap-sdk/scripts/check_installed_draft.py
 .venv/wwap/bin/python -B tools/service_examples/actions/example.py OpenRide
 .venv/wwap/bin/python -B tools/service_examples/actions/example.py
 .venv/wwap/bin/python -B tools/service_examples/actions/example.py OpenWork --dispute
@@ -39,12 +34,11 @@ installed above. It supplies a trusted invitation and a local order.
 The JavaScript process makes its own purchase and checks the signed reply.
 
 These checks ran on Node.js 26.3.0 with the key types listed in the
-[Core caller guide](../echo/README.md). From the repository root, run
+[Core caller guide](../echo/README.md). Set `WWAP_STANDARD` using the
+[public draft](../WWAP.md#public-draft), then run these commands from
+the repository root. The first command needs only Node.js and the draft.
 
 ```sh
-git clone https://github.com/worldwideagent/wwaa-spec.git run/booking-spec
-git -C run/booking-spec checkout --detach 9426beced304affb386e70ec214adddb1773c7ba
-export WWAP_STANDARD="$PWD/run/booking-spec/standard"
 node --test tools/service_examples/actions/check_buyer.mjs
 .venv/wwap/bin/python -B tools/service_examples/actions/check_buyer.py -v
 ```

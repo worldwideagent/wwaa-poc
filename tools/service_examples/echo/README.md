@@ -14,15 +14,13 @@ its original 0.40 test credit limit.
 
 ## Check the bytes first
 
+Set `WWAP_STANDARD` using the [public draft](../WWAP.md#public-draft).
 Run these commands from the root of the proof-of-concept repository.
 The reader uses built-in Node.js modules. It was tested on Node.js 26.3.0
 with raw public key support for SLH-DSA and ML-DSA. Python 3 runs the
 standard's export and scoring commands. This part needs no WWAP SDK.
 
 ```sh
-git clone https://github.com/worldwideagent/wwaa-spec.git run/echo-spec
-git -C run/echo-spec checkout --detach 7c7ae5bfd91e9df322d13527d933ad2206a8a547
-export WWAP_STANDARD="$PWD/run/echo-spec/standard"
 python3 "$WWAP_STANDARD/conformance.py" export core > run/echo-input.json
 node tools/service_examples/echo/score.mjs < run/echo-input.json > run/echo-output.json
 python3 "$WWAP_STANDARD/conformance.py" score core < run/echo-output.json
@@ -261,7 +259,7 @@ It builds the node project's test peer. There is no Python seller in this run.
 
 ```sh
 git clone https://github.com/worldwideagent/wwaa-node.git run/echo-node
-git -C run/echo-node checkout --detach 144daf9b65ec878e544b7241012fbea40194f598
+git -C run/echo-node checkout --detach 5ecaf334e81030f00b2a4920d31d1165cc8ad4ed
 export WWAA_CORE_PEER="$PWD/run/echo-seller.test"
 (cd run/echo-node && go test -c -o "$WWAA_CORE_PEER" ./internal/wwap)
 node --test tools/service_examples/echo/check_go.mjs
@@ -277,15 +275,10 @@ the digest of the signed receipt. The Go fixture charges in revision 1.
 
 ## Recover an answer from a Python seller
 
-Keep `WWAP_STANDARD` set. Use Python 3.11 or newer. If you already installed
-the [booking example's SDK](../actions/README.md#run) at the commit below,
-run just the last command.
+Keep `WWAP_STANDARD` set. Install the [Python SDK](../WWAP.md#python-sdk)
+once for all the live Python examples.
 
 ```sh
-git clone https://github.com/worldwideagent/wwaa.git run/wwap-sdk
-git -C run/wwap-sdk checkout --detach 79d15755c2a0826b31ddc40442be7998cfb1d020
-python3 -m venv .venv/wwap
-.venv/wwap/bin/python -m pip install ./run/wwap-sdk/wwaa
 .venv/wwap/bin/python -I -B tools/service_examples/echo/check_echo.py -v
 ```
 
